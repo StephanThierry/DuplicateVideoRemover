@@ -71,9 +71,20 @@ These are stored as `encodeSettings` in `settings.json` (older files with `scale
 **Desktop app data folder:** `--data <folder>`, otherwise the current folder if it has a `settings.json`, otherwise the user's app data folder.
 
 **A self-contained desktop app (one file, no .NET needed):**
+
+Windows:   
 ```cmd
-dotnet publish apps/Desktop -r win-x64 -c Release -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none --self-contained -o publish
+dotnet publish apps\Desktop -r win-x64 -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true --self-contained true /p:DebugType=None /p:DebugSymbols=false
 ```
+
+Linux x64
+```cmd
+dotnet publish apps\Desktop -r linux-x64 -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true --self-contained true /p:DebugType=None /p:DebugSymbols=false
+```
+
+
+For other OS change 
+
 This makes `publish\DuplicateVideoRemover.Desktop.exe` (about 210 MB: the .NET runtime is inside). Copy that one file to any Windows computer and start it - nothing has to be installed. Leave out `-p:IncludeNativeLibrariesForSelfExtract=true` and the exe is smaller, but the DLLs published next to it (SQLite and Skia) must stay in the same folder. The first start is a little slower, because the exe unpacks its native libraries to a temporary folder.
 * **Linux:** use `-r linux-x64` (the output file has no `.exe`). **Web app / command line:** use `apps/Web` or `apps/Cli` instead of `apps/Desktop`.
 * **Write `-p:`, not `/p:`:** it works in every shell (Git Bash turns `/p:...` into a path).
