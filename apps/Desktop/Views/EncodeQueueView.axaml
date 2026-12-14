@@ -96,7 +96,9 @@
             <Button Classes="icon tiny" Command="{Binding PlayOriginalCommand}" ToolTip.Tip="Play (opens the default player)" VerticalAlignment="Center">
               <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="10" Height="10" Stretch="Uniform"/>
             </Button>
-            <Button Classes="small dangerOutline" Content="Delete" Command="{Binding AskDeleteRunningCommand}" ToolTip.Tip="Stop encoding and delete original and encoded output" VerticalAlignment="Center"/>
+            <Button Classes="icon tiny del" Command="{Binding AskDeleteRunningCommand}" ToolTip.Tip="Stop encoding and delete original and encoded output" VerticalAlignment="Center">
+              <Path Data="M6,19 C6,20.1 6.9,21 8,21 L16,21 C17.1,21 18,20.1 18,19 L18,7 L6,7 Z M19,4 L15.5,4 L14.5,3 L9.5,3 L8.5,4 L5,4 L5,6 L19,6 Z" Fill="{Binding $parent[Button].Foreground}" Width="12" Height="12" Stretch="Uniform"/>
+            </Button>
           </StackPanel>
           <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
         </DockPanel>
@@ -105,20 +107,20 @@
       </StackPanel>
     </Border>
     <Border Grid.Row="2" Classes="panel" Padding="16,14" Margin="0,0,0,12" IsVisible="{Binding ShowCurrentFull}">
-      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16" DataContext="{Binding Current}" x:DataType="vm:EncodeQueueRow">
+      <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="16" DataContext="{Binding Current}" x:DataType="vm:EncodeQueueRow">
         <Border Background="{DynamicResource Frame}" CornerRadius="3" Padding="4" VerticalAlignment="Top">
           <Image Source="{Binding Shot}" Width="168" Height="112" Stretch="UniformToFill"/>
         </Border>
-        <StackPanel Grid.Column="1" Spacing="6">
-          <DockPanel>
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-              <Button Classes="icon" Command="{Binding PlayOriginalCommand}" ToolTip.Tip="Play (opens the default player)" VerticalAlignment="Center">
-                <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="14" Height="14"/>
-              </Button>
-              <Button Classes="small dangerOutline" Content="Delete" Command="{Binding AskDeleteRunningCommand}" ToolTip.Tip="Stop encoding and delete original and encoded output" VerticalAlignment="Center"/>
-            </StackPanel>
-            <TextBlock Text="Encoding now" Classes="muted small" VerticalAlignment="Center"/>
-          </DockPanel>
+        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6">
+          <Button Classes="icon" Command="{Binding PlayOriginalCommand}" ToolTip.Tip="Play (opens the default player)">
+            <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="14" Height="14"/>
+          </Button>
+          <Button Classes="icon del" Command="{Binding AskDeleteRunningCommand}" ToolTip.Tip="Stop encoding and delete original and encoded output">
+            <Path Data="M6,19 C6,20.1 6.9,21 8,21 L16,21 C17.1,21 18,20.1 18,19 L18,7 L6,7 Z M19,4 L15.5,4 L14.5,3 L9.5,3 L8.5,4 L5,4 L5,6 L19,6 Z" Fill="{Binding $parent[Button].Foreground}" Width="16" Height="16" Stretch="Uniform"/>
+          </Button>
+        </StackPanel>
+        <StackPanel Grid.Column="2" Spacing="6">
+          <TextBlock Text="Encoding now" Classes="muted small"/>
           <TextBlock Text="{Binding FileName}" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
           <TextBlock Text="{Binding Folder}" Classes="muted small" TextTrimming="CharacterEllipsis"/>
           <TextBlock Classes="muted small"><Run Text="{Binding Size}"/><Run Text=", "/><Run Text="{Binding Length}"/><Run Text=" - "/><Run Text="{Binding Summary}"/></TextBlock>
@@ -168,10 +170,15 @@
                     <Border Grid.Column="1" Background="{DynamicResource Frame}" CornerRadius="3" Padding="3" VerticalAlignment="Center">
                       <Image Classes="qshot" Source="{Binding Shot}" Stretch="UniformToFill"/>
                     </Border>
-                    <!-- Play: opens the default player, like in the Re-encode planning list -->
-                    <Button Grid.Column="2" Classes="icon" Command="{Binding PlayOriginalCommand}" ToolTip.Tip="Play (opens the default player)" VerticalAlignment="Center">
-                      <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="14" Height="14"/>
-                    </Button>
+                    <!-- Play and Delete: stacked next to the picture, like in the Finished list -->
+                    <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="6">
+                      <Button Classes="icon" Command="{Binding PlayOriginalCommand}" ToolTip.Tip="Play (opens the default player)">
+                        <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="14" Height="14"/>
+                      </Button>
+                      <Button Classes="icon del" Command="{Binding AskDeleteWaitingCommand}" ToolTip.Tip="Delete this video (to the Recycle Bin, asks first)">
+                        <Path Data="M6,19 C6,20.1 6.9,21 8,21 L16,21 C17.1,21 18,20.1 18,19 L18,7 L6,7 Z M19,4 L15.5,4 L14.5,3 L9.5,3 L8.5,4 L5,4 L5,6 L19,6 Z" Fill="{Binding $parent[Button].Foreground}" Width="16" Height="16" Stretch="Uniform"/>
+                      </Button>
+                    </StackPanel>
                     <StackPanel Grid.Column="3" VerticalAlignment="Center" Spacing="2">
                       <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                       <TextBlock Text="{Binding Folder}" Classes="muted small" TextTrimming="CharacterEllipsis"/>
@@ -180,12 +187,8 @@
                       <TextBlock Text="{Binding Size}" HorizontalAlignment="Right"/>
                       <TextBlock Text="{Binding Length}" Classes="muted small" HorizontalAlignment="Right"/>
                     </StackPanel>
-                    <StackPanel Grid.Column="5" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                      <Button Classes="small" Content="Remove" Command="{Binding RemoveCommand}" ToolTip.Tip="Take this video out of the queue"/>
-                      <Button Classes="icon del" Command="{Binding AskDeleteWaitingCommand}" ToolTip.Tip="Delete this video (to the Recycle Bin, asks first)">
-                        <Path Data="M6,19 C6,20.1 6.9,21 8,21 L16,21 C17.1,21 18,20.1 18,19 L18,7 L6,7 Z M19,4 L15.5,4 L14.5,3 L9.5,3 L8.5,4 L5,4 L5,6 L19,6 Z" Fill="{Binding $parent[Button].Foreground}" Width="14" Height="14" Stretch="Uniform"/>
-                      </Button>
-                    </StackPanel>
+                    <Button Grid.Column="5" Classes="small" Content="Remove" Command="{Binding RemoveCommand}" VerticalAlignment="Center"
+                            ToolTip.Tip="Take this video out of the queue"/>
                   </Grid>
                   </Panel>
                 </Border>
@@ -195,7 +198,7 @@
           <!-- Compact: a table, no pictures -->
           <DockPanel IsVisible="{Binding ShowWaitingCompact}">
             <Border DockPanel.Dock="Top" Background="{DynamicResource Table}" BorderBrush="{DynamicResource Rule}" BorderThickness="0,1,0,1" Padding="12,3">
-              <Grid ColumnDefinitions="14,2*,3*,70,90,34,116" ColumnSpacing="10">
+              <Grid ColumnDefinitions="14,2*,3*,70,90,64,84" ColumnSpacing="10">
                 <TextBlock Grid.Column="1" Text="Video" Classes="muted small" FontWeight="SemiBold"/>
                 <TextBlock Grid.Column="2" Text="Folder" Classes="muted small" FontWeight="SemiBold"/>
                 <TextBlock Grid.Column="3" Text="Length" Classes="muted small" FontWeight="SemiBold" HorizontalAlignment="Right"/>
@@ -207,7 +210,7 @@
                 <DataTemplate x:DataType="vm:EncodeQueueRow">
                   <Border Classes="qrow compact" Classes.dragged="{Binding IsDragged}">
                     <Panel>
-                    <Grid ColumnDefinitions="14,2*,3*,70,90,34,116" ColumnSpacing="10">
+                    <Grid ColumnDefinitions="14,2*,3*,70,90,64,84" ColumnSpacing="10">
                       <!-- Drag to change the order (see EncodeQueueView.axaml.cs) -->
                     <Border Classes="grip" PointerPressed="Grip_PointerPressed" PointerMoved="Grip_PointerMoved" PointerReleased="Grip_PointerReleased"
                             PointerCaptureLost="Grip_PointerCaptureLost" ToolTip.Tip="Drag up or down to change the order">
@@ -218,15 +221,15 @@
                       <TextBlock Grid.Column="2" Text="{Binding Folder}" FontSize="12" Classes="muted" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip.Tip="{Binding Folder}"/>
                       <TextBlock Grid.Column="3" Text="{Binding Length}" FontSize="13" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                       <TextBlock Grid.Column="4" Text="{Binding Size}" FontSize="13" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                      <Button Grid.Column="5" Classes="icon tiny" Command="{Binding PlayOriginalCommand}" ToolTip.Tip="Play (opens the default player)" VerticalAlignment="Center">
-                        <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="10" Height="10" Stretch="Uniform"/>
-                      </Button>
-                      <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
-                        <Button Classes="small" Content="Remove" Command="{Binding RemoveCommand}" ToolTip.Tip="Take this video out of the queue"/>
+                      <StackPanel Grid.Column="5" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Button Classes="icon tiny" Command="{Binding PlayOriginalCommand}" ToolTip.Tip="Play (opens the default player)">
+                          <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="10" Height="10" Stretch="Uniform"/>
+                        </Button>
                         <Button Classes="icon tiny del" Command="{Binding AskDeleteWaitingCommand}" ToolTip.Tip="Delete this video (to the Recycle Bin, asks first)">
                           <Path Data="M6,19 C6,20.1 6.9,21 8,21 L16,21 C17.1,21 18,20.1 18,19 L18,7 L6,7 Z M19,4 L15.5,4 L14.5,3 L9.5,3 L8.5,4 L5,4 L5,6 L19,6 Z" Fill="{Binding $parent[Button].Foreground}" Width="12" Height="12" Stretch="Uniform"/>
                         </Button>
                       </StackPanel>
+                      <Button Grid.Column="6" Classes="small" Content="Remove" Command="{Binding RemoveCommand}" HorizontalAlignment="Right" ToolTip.Tip="Take this video out of the queue"/>
                     </Grid>
                     </Panel>
                   </Border>
