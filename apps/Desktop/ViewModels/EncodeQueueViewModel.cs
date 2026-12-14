@@ -179,6 +179,24 @@ public partial class EncodeQueueViewModel : ObservableObject
 
     // --- Delete the original (new file checked) / replace an incomplete new file: always asked first ---
 
+    internal void AskDeleteWaiting(EncodeQueueRow row)
+    {
+        bool recoverable = app.CanRecover(row.OriginalPath);
+        ConfirmTitle = recoverable ? "Move this video to the Recycle Bin?" : "Delete this video permanently?";
+        ConfirmText = $"{row.FileName} ({row.Size})\n{row.Folder}\n\n"
+                    + "This will remove it from the waiting queue and "
+                    + (recoverable ? "move the file to the Recycle Bin." : "delete the file permanently (this location has no Recycle Bin).");
+        ConfirmButton = recoverable ? "Move to Recycle Bin" : "Delete permanently";
+        Ask(() =>
+        {
+            if (!engine.Remove(row.Id)) { Report(new("This video is no longer waiting in the queue.", "")); return; }
+            var error = app.DeleteVideoFile(row.VideoId, row.OriginalPath);
+            Report(error == null
+                ? new("", recoverable ? $"Moved {row.FileName} to the Recycle Bin ({row.Size})." : $"Deleted {row.FileName} ({row.Size}) permanently.", recoverable)
+                : new($"Could not delete {row.FileName}: {error}", ""));
+        });
+    }
+
     internal void AskDeleteRunning(EncodeQueueRow row)
     {
         bool recoverable = app.CanRecover(row.OriginalPath);
@@ -433,6 +451,7 @@ public partial class EncodeQueueRow : ObservableObject
         NewShot1 = Load(1); NewShot2 = Load(2); NewShot3 = Load(3);
     }
 
+    [RelayCommand] private void AskDeleteWaiting() => owner.AskDeleteWaiting(this);
     [RelayCommand] private void AskDeleteRunning() => owner.AskDeleteRunning(this);
     [RelayCommand] private void AskDeleteOriginal() => owner.AskDeleteOriginal(this);
     [RelayCommand] private void AskDeleteNew() => owner.AskDeleteNew(this);

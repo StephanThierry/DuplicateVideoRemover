@@ -180,8 +180,12 @@
                       <TextBlock Text="{Binding Size}" HorizontalAlignment="Right"/>
                       <TextBlock Text="{Binding Length}" Classes="muted small" HorizontalAlignment="Right"/>
                     </StackPanel>
-                    <Button Grid.Column="5" Classes="small" Content="Remove" Command="{Binding RemoveCommand}" VerticalAlignment="Center"
-                            ToolTip.Tip="Take this video out of the queue"/>
+                    <StackPanel Grid.Column="5" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                      <Button Classes="small" Content="Remove" Command="{Binding RemoveCommand}" ToolTip.Tip="Take this video out of the queue"/>
+                      <Button Classes="icon del" Command="{Binding AskDeleteWaitingCommand}" ToolTip.Tip="Delete this video (to the Recycle Bin, asks first)">
+                        <Path Data="M6,19 C6,20.1 6.9,21 8,21 L16,21 C17.1,21 18,20.1 18,19 L18,7 L6,7 Z M19,4 L15.5,4 L14.5,3 L9.5,3 L8.5,4 L5,4 L5,6 L19,6 Z" Fill="{Binding $parent[Button].Foreground}" Width="14" Height="14" Stretch="Uniform"/>
+                      </Button>
+                    </StackPanel>
                   </Grid>
                   </Panel>
                 </Border>
@@ -191,7 +195,7 @@
           <!-- Compact: a table, no pictures -->
           <DockPanel IsVisible="{Binding ShowWaitingCompact}">
             <Border DockPanel.Dock="Top" Background="{DynamicResource Table}" BorderBrush="{DynamicResource Rule}" BorderThickness="0,1,0,1" Padding="12,3">
-              <Grid ColumnDefinitions="14,2*,3*,70,90,34,84" ColumnSpacing="10">
+              <Grid ColumnDefinitions="14,2*,3*,70,90,34,116" ColumnSpacing="10">
                 <TextBlock Grid.Column="1" Text="Video" Classes="muted small" FontWeight="SemiBold"/>
                 <TextBlock Grid.Column="2" Text="Folder" Classes="muted small" FontWeight="SemiBold"/>
                 <TextBlock Grid.Column="3" Text="Length" Classes="muted small" FontWeight="SemiBold" HorizontalAlignment="Right"/>
@@ -203,7 +207,7 @@
                 <DataTemplate x:DataType="vm:EncodeQueueRow">
                   <Border Classes="qrow compact" Classes.dragged="{Binding IsDragged}">
                     <Panel>
-                    <Grid ColumnDefinitions="14,2*,3*,70,90,34,84" ColumnSpacing="10">
+                    <Grid ColumnDefinitions="14,2*,3*,70,90,34,116" ColumnSpacing="10">
                       <!-- Drag to change the order (see EncodeQueueView.axaml.cs) -->
                     <Border Classes="grip" PointerPressed="Grip_PointerPressed" PointerMoved="Grip_PointerMoved" PointerReleased="Grip_PointerReleased"
                             PointerCaptureLost="Grip_PointerCaptureLost" ToolTip.Tip="Drag up or down to change the order">
@@ -217,7 +221,12 @@
                       <Button Grid.Column="5" Classes="icon tiny" Command="{Binding PlayOriginalCommand}" ToolTip.Tip="Play (opens the default player)" VerticalAlignment="Center">
                         <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="10" Height="10" Stretch="Uniform"/>
                       </Button>
-                      <Button Grid.Column="6" Classes="small" Content="Remove" Command="{Binding RemoveCommand}" HorizontalAlignment="Right" ToolTip.Tip="Take this video out of the queue"/>
+                      <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button Classes="small" Content="Remove" Command="{Binding RemoveCommand}" ToolTip.Tip="Take this video out of the queue"/>
+                        <Button Classes="icon tiny del" Command="{Binding AskDeleteWaitingCommand}" ToolTip.Tip="Delete this video (to the Recycle Bin, asks first)">
+                          <Path Data="M6,19 C6,20.1 6.9,21 8,21 L16,21 C17.1,21 18,20.1 18,19 L18,7 L6,7 Z M19,4 L15.5,4 L14.5,3 L9.5,3 L8.5,4 L5,4 L5,6 L19,6 Z" Fill="{Binding $parent[Button].Foreground}" Width="12" Height="12" Stretch="Uniform"/>
+                        </Button>
+                      </StackPanel>
                     </Grid>
                     </Panel>
                   </Border>
