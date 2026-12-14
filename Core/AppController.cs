@@ -321,6 +321,32 @@ namespace deepduplicates
         public bool CanRecover(string path) => RecycleBin.IsRecoverable(path);
 
         /// <summary>
+        /// Stops the currently encoding video, deletes any partial or finished encoded output, and deletes the original.
+        /// </summary>
+        public async System.Threading.Tasks.Task<EncodeActionResult> DeleteRunningEncodeAsync(string itemId)
+        {
+            var item = await Encoder.StopAndRemoveCurrentAsync(itemId);
+            if (item == null) return new("This video is not being encoded any more.", "");
+            try
+            {
+                string part = EncodePlanner.PartPath(item.OutputPath);
+                if (File.Exists(part)) File.Delete(part);
+                if (File.Exists(item.OutputPath)) RecycleBin.Delete(item.OutputPath);
+                if (!File.Exists(item.Path))
+                {
+                    RemoveDeletedVideo(item.VideoId, item.Path);
+                    return new("", "Stopped encoding; the original was already gone.");
+                }
+                bool recoverable = RecycleBin.Delete(item.Path);
+                RemoveDeletedVideo(item.VideoId, item.Path);
+                return new("", recoverable
+                    ? $"Stopped encoding and moved {Path.GetFileName(item.Path)} to the Recycle Bin ({Fmt.Size(item.SizeBytes)})."
+                    : $"Stopped encoding and deleted {Path.GetFileName(item.Path)} ({Fmt.Size(item.SizeBytes)}) permanently: this location has no Recycle Bin.", recoverable);
+            }
+            catch (Exception e) { return new($"Could not delete {Path.GetFileName(item.Path)}: {e.Message}", ""); }
+        }
+
+        /// <summary>
         /// Deletes the original of a video whose new file has been checked (length and pictures, see EncodeChecker): to the
         /// Recycle Bin, or for good where there is none (a network share) - the interface says which before asking.
         /// Refuses unless the check passed and the new file is still the one that was checked.

@@ -123,7 +123,7 @@
             <TextBlock Grid.Column="6" Text="Estimated after" Classes="muted small" FontWeight="SemiBold" HorizontalAlignment="Right"/>
           </Grid>
         </Border>
-        <ListBox Classes="rows" ItemsSource="{Binding Rows}" Background="Transparent">
+        <ListBox x:Name="List" Classes="rows" ItemsSource="{Binding Rows}" Background="Transparent" AutoScrollToSelectedItem="False">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="vm:EncodeRow">
               <!-- The whole row is clickable; Shift-click picks a range (see EncodeView.axaml.cs) -->

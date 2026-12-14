@@ -91,8 +91,14 @@
     <Border Grid.Row="2" Classes="panel" Padding="14,10" Margin="0,0,0,12" IsVisible="{Binding ShowCurrentCompact}">
       <StackPanel Spacing="5" DataContext="{Binding Current}" x:DataType="vm:EncodeQueueRow">
         <DockPanel>
-          <TextBlock DockPanel.Dock="Right" Classes="muted small" VerticalAlignment="Center" Margin="12,0,0,0"><Run Text="{Binding Size}"/><Run Text=", "/><Run Text="{Binding Length}"/><Run Text=" - "/><Run Text="{Binding Summary}"/></TextBlock>
-          <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0" VerticalAlignment="Center">
+            <TextBlock Classes="muted small" VerticalAlignment="Center"><Run Text="{Binding Size}"/><Run Text=", "/><Run Text="{Binding Length}"/><Run Text=" - "/><Run Text="{Binding Summary}"/></TextBlock>
+            <Button Classes="icon tiny" Command="{Binding PlayOriginalCommand}" ToolTip.Tip="Play (opens the default player)" VerticalAlignment="Center">
+              <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="10" Height="10" Stretch="Uniform"/>
+            </Button>
+            <Button Classes="small dangerOutline" Content="Delete" Command="{Binding AskDeleteRunningCommand}" ToolTip.Tip="Stop encoding and delete original and encoded output" VerticalAlignment="Center"/>
+          </StackPanel>
+          <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
         </DockPanel>
         <ProgressBar Classes="current" Value="{Binding Percent}" Maximum="100" Height="10" CornerRadius="5"/>
         <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" FontSize="13"/>
@@ -104,7 +110,15 @@
           <Image Source="{Binding Shot}" Width="168" Height="112" Stretch="UniformToFill"/>
         </Border>
         <StackPanel Grid.Column="1" Spacing="6">
-          <TextBlock Text="Encoding now" Classes="muted small"/>
+          <DockPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <Button Classes="icon" Command="{Binding PlayOriginalCommand}" ToolTip.Tip="Play (opens the default player)" VerticalAlignment="Center">
+                <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="14" Height="14"/>
+              </Button>
+              <Button Classes="small dangerOutline" Content="Delete" Command="{Binding AskDeleteRunningCommand}" ToolTip.Tip="Stop encoding and delete original and encoded output" VerticalAlignment="Center"/>
+            </StackPanel>
+            <TextBlock Text="Encoding now" Classes="muted small" VerticalAlignment="Center"/>
+          </DockPanel>
           <TextBlock Text="{Binding FileName}" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
           <TextBlock Text="{Binding Folder}" Classes="muted small" TextTrimming="CharacterEllipsis"/>
           <TextBlock Classes="muted small"><Run Text="{Binding Size}"/><Run Text=", "/><Run Text="{Binding Length}"/><Run Text=" - "/><Run Text="{Binding Summary}"/></TextBlock>
@@ -219,8 +233,12 @@
         <DockPanel>
           <Border DockPanel.Dock="Top" Background="{DynamicResource Table}" Padding="12,6,12,6">
             <DockPanel>
-              <Button DockPanel.Dock="Right" Classes="small" Content="Clear finished" Command="{Binding ClearFinishedCommand}" IsVisible="{Binding HasFinished}"
-                      ToolTip.Tip="Takes the finished videos out of this list. They can be picked again on the Re-encode planning screen"/>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+                <Button Classes="small" Content="Clear deleted" Command="{Binding ClearDeletedCommand}" IsVisible="{Binding HasDeleted}"
+                        ToolTip.Tip="Takes the finished videos whose original or new file was deleted out of this list"/>
+                <Button Classes="small" Content="Clear finished" Command="{Binding ClearFinishedCommand}" IsVisible="{Binding HasFinished}"
+                        ToolTip.Tip="Takes the finished videos out of this list. They can be picked again on the Re-encode planning screen"/>
+              </StackPanel>
               <Button Classes="link" Command="{Binding ToggleFinishedCommand}" Foreground="{DynamicResource Ink}" VerticalAlignment="Center" ToolTip.Tip="Show or hide this list">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <Panel Width="14" Height="14" VerticalAlignment="Center">

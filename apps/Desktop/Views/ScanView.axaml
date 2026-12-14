@@ -188,6 +188,12 @@
               <TextBlock Classes="muted" Text="{Binding LastRunDetail}" TextWrapping="Wrap"/>
             </StackPanel>
           </Border>
+          <Border Classes="panel">
+            <StackPanel Spacing="6">
+              <TextBlock Classes="h2" Text="Build"/>
+              <TextBlock Text="{Binding BuildTimestamp}" TextWrapping="Wrap"/>
+            </StackPanel>
+          </Border>
         </StackPanel>
       </Grid>
     </Grid>

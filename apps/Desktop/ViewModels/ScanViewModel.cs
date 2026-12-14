@@ -76,6 +76,10 @@ public partial class ScanViewModel : ObservableObject
     public ObservableCollection<string> ScopeFolders { get; } = new();
     [ObservableProperty] private string lastRunText = "";
     [ObservableProperty] private string lastRunDetail = "";
+    public string BuildTimestamp { get; } = typeof(ScanViewModel).Assembly
+        .GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+        .OfType<System.Reflection.AssemblyMetadataAttribute>()
+        .FirstOrDefault(a => a.Key == "BuildTimestamp")?.Value ?? "";
 
     public ScanViewModel(AppController app, MainViewModel main)
     {

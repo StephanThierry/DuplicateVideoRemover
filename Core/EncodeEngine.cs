@@ -106,6 +106,7 @@ namespace deepduplicates
         private readonly EncodeChecker checker;
         private readonly string checksFolder;
         private CancellationTokenSource? workerCts, itemCts;
+        private TaskCompletionSource? itemStoppedTcs;
         private Task? worker;
         private bool halted, running;
         private string error = "";
@@ -190,6 +191,35 @@ namespace deepduplicates
             lock (sync) itemCts?.Cancel();
         }
 
+        /// <summary>Stops the currently running item, waits for FFmpeg to exit, and removes it from the queue.</summary>
+        public async Task<EncodeItemInfo?> StopAndRemoveCurrentAsync(string id)
+        {
+            Task? stopped = null;
+            EncodeItemInfo? info = null;
+            lock (sync)
+            {
+                var item = items.FirstOrDefault(i => i.Id == id && i.Status == EncodeItemStatus.Running);
+                if (item == null) return null;
+                info = ToInfo(item);
+                itemStoppedTcs ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                stopped = itemStoppedTcs.Task;
+                itemCts?.Cancel();
+            }
+            if (stopped != null) await Task.WhenAny(stopped, Task.Delay(5000));
+            lock (sync)
+            {
+                var item = items.FirstOrDefault(i => i.Id == id);
+                if (item != null)
+                {
+                    items.Remove(item);
+                    Forget(item);
+                    Save();
+                }
+            }
+            Publish();
+            return info;
+        }
+
         /// <summary>Takes a waiting video out of the queue.</summary>
         public bool Remove(string id)
         {
@@ -259,14 +289,19 @@ namespace deepduplicates
         }
 
         /// <summary>Takes the finished videos (done, failed, skipped, already encoded, incomplete) out of the list; the Re-encode list shows them normally again.</summary>
-        public int ClearFinished()
+        public int ClearFinished() => ClearFinishedWhere(_ => true);
+
+        /// <summary>Takes finished videos where the original or the new file was deleted out of the list.</summary>
+        public int ClearDeleted() => ClearFinishedWhere(i => i.OriginalDeleted || i.NewDeleted);
+
+        private int ClearFinishedWhere(Func<EncodeItem, bool> match)
         {
             int n;
             lock (sync)
             {
-                var finished = items.Where(i => i.IsFinishedStatus()).ToList();
+                var finished = items.Where(i => i.IsFinishedStatus() && match(i)).ToList();
                 foreach (var i in finished) Forget(i);
-                n = items.RemoveAll(i => i.IsFinishedStatus());
+                n = items.RemoveAll(i => i.IsFinishedStatus() && match(i));
                 if (n > 0) Save();
             }
             Publish();
@@ -533,7 +568,7 @@ namespace deepduplicates
                     AddLog($"Started {Path.GetFileName(item.Path)} ({Fmt.Size(item.SizeBytes)}, {Fmt.Duration(item.DurationSeconds)})");
                     Publish();
                     await RunItemAsync(item, ffmpeg, itemCts!.Token, ct);
-                    lock (sync) { itemCts?.Dispose(); itemCts = null; }
+                    lock (sync) { itemCts?.Dispose(); itemCts = null; itemStoppedTcs?.TrySetResult(); itemStoppedTcs = null; }
                 }
             }
             catch (Exception e) when (e is not OperationCanceledException)
@@ -548,6 +583,7 @@ namespace deepduplicates
                 {
                     // A video that was running when the worker stopped goes back in the queue
                     foreach (var i in items.Where(i => i.Status == EncodeItemStatus.Running)) { i.Status = EncodeItemStatus.Queued; i.Fraction = 0; }
+                    itemStoppedTcs?.TrySetResult(); itemStoppedTcs = null;
                     runEndUtc = DateTime.UtcNow;
                     running = false;
                     Save();

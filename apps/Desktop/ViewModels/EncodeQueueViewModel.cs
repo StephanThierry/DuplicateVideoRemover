@@ -36,6 +36,7 @@ public partial class EncodeQueueViewModel : ObservableObject
     [ObservableProperty] private bool canStart;
     [ObservableProperty] private bool hasWaiting;
     [ObservableProperty] private bool hasFinished;
+    [ObservableProperty] private bool hasDeleted;
     [ObservableProperty] private bool isEmpty = true;
     // An empty or collapsed list shrinks to its header, so the other one gets the room
     [ObservableProperty] private GridLength waitingRowHeight = GridLength.Auto;
@@ -134,6 +135,7 @@ public partial class EncodeQueueViewModel : ObservableObject
         CanStart = !p.Running && p.QueuedCount > 0;
         HasWaiting = p.QueuedCount > 0;
         HasFinished = p.FinishedCount > 0;
+        HasDeleted = items.Any(i => i.IsFinished && (i.OriginalDeleted || i.NewDeleted));
         IsEmpty = items.Count == 0;
         Headline = EncodeText.Headline(p);
         Left = EncodeText.Left(p);
@@ -171,10 +173,28 @@ public partial class EncodeQueueViewModel : ObservableObject
     [RelayCommand] private void Stop() => engine.Stop();
     [RelayCommand] private void SkipCurrent() => engine.SkipCurrent();
     [RelayCommand] private void ClearWaiting() => engine.ClearQueued();
+    [RelayCommand] private void ClearDeleted() => engine.ClearDeleted();
     [RelayCommand] private void ClearFinished() => engine.ClearFinished();
     [RelayCommand] private void GoToEncode() => main.ShowEncode();
 
     // --- Delete the original (new file checked) / replace an incomplete new file: always asked first ---
+
+    internal void AskDeleteRunning(EncodeQueueRow row)
+    {
+        bool recoverable = app.CanRecover(row.OriginalPath);
+        ConfirmTitle = recoverable ? "Stop encoding and move to the Recycle Bin?" : "Stop encoding and delete permanently?";
+        ConfirmText = $"{row.FileName} ({row.Size})\n{row.Folder}\n\n"
+                    + "This will stop the current encode, delete the encoded output, and "
+                    + (recoverable ? "move the original video to the Recycle Bin." : "delete the original video permanently (this location has no Recycle Bin).");
+        ConfirmButton = recoverable ? "Stop and move to Recycle Bin" : "Stop and delete permanently";
+        Ask(() => _ = DeleteRunningAsync(row.Id));
+    }
+
+    private async Task DeleteRunningAsync(string id)
+    {
+        var result = await app.DeleteRunningEncodeAsync(id);
+        Dispatcher.UIThread.Post(() => Report(result));
+    }
 
     internal void AskDeleteOriginal(EncodeQueueRow row)
     {
@@ -413,6 +433,7 @@ public partial class EncodeQueueRow : ObservableObject
         NewShot1 = Load(1); NewShot2 = Load(2); NewShot3 = Load(3);
     }
 
+    [RelayCommand] private void AskDeleteRunning() => owner.AskDeleteRunning(this);
     [RelayCommand] private void AskDeleteOriginal() => owner.AskDeleteOriginal(this);
     [RelayCommand] private void AskDeleteNew() => owner.AskDeleteNew(this);
     [RelayCommand] private void AskReplace() => owner.AskReplace(this);

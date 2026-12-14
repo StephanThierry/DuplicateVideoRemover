@@ -29,6 +29,9 @@ public partial class EncodeViewModel : ObservableObject
     /// <summary>Set by the view: asks for a folder (null when cancelled).</summary>
     public Func<Task<string?>>? PickFolder { get; set; }
 
+    /// <summary>Set by the view: captures the current scroll anchor before rows change and returns an action to restore it.</summary>
+    public Func<Action?>? PreserveScroll { get; set; }
+
     // Folders hidden with "Exclude folder" or on the Manage hidden folders screen (kept between runs, see HiddenFolders)
     private HiddenFolders hidden => app.HiddenFolders;
     private System.Threading.CancellationTokenSource? toastTimer;
@@ -116,14 +119,20 @@ public partial class EncodeViewModel : ObservableObject
         int waiting = p.QueuedCount, running = p.Current != null ? 1 : 0, done = p.DoneCount;
         HasQueueSummary = waiting + running + done > 0;
         QueueSummary = "Encode queue: " + string.Join(", ", new[] { running > 0 ? "1 encoding" : null, waiting > 0 ? $"{waiting:N0} waiting" : null, done > 0 ? $"{done:N0} done" : null }.Where(x => x != null)) + ".";
-        if (removed || (changed && HideQueued)) Filter(); else if (changed) UpdatePicked();
+        if (removed || (changed && HideQueued)) Filter();
+        else if (changed)
+        {
+            var restore = PreserveScroll?.Invoke();
+            UpdatePicked();
+            restore?.Invoke();
+        }
     }
 
     partial void OnScriptPathChanged(string? value) => OnPropertyChanged(nameof(HasResult));
     /// <summary>The sort drop-down (same choices as All files): the labels, and which one is chosen. Highest bitrate first at the start.</summary>
     public string[] SortLabels { get; } = FileSorting.EncodeChoices.Select(c => c.Label).ToArray();
     [ObservableProperty] private int sortIndex = Array.FindIndex(FileSorting.EncodeChoices, c => c.Sort == FileSort.BitrateDown);
-    partial void OnSortIndexChanged(int value) => Filter();
+    partial void OnSortIndexChanged(int value) => Filter(reset: true);
 
     partial void OnSearchChanged(string value) => Filter();
     partial void OnMinKbpsChanged(decimal value) => Filter();
@@ -146,7 +155,7 @@ public partial class EncodeViewModel : ObservableObject
         Loading = false;
         UpdateHidden();   // the number of videos in each hidden folder
         RefreshQueue(force: true);
-        Filter();
+        Filter(reset: true);
     }
 
     private IEnumerable<EncodeRow> Visible()
@@ -160,11 +169,44 @@ public partial class EncodeViewModel : ObservableObject
             r => r.Candidate.SizeBytes - r.EstimatedBytes);
     }
 
-    private void Filter()
+    private void Filter(bool reset = false)
     {
-        Rows.Clear();
-        foreach (var r in Visible()) Rows.Add(r);
+        var visible = Visible().ToList();
+        if (reset || Rows.Count == 0 || visible.Count == 0)
+        {
+            if (Rows.Count > 0) Rows.Clear();
+            foreach (var r in visible) Rows.Add(r);
+            UpdatePicked();
+            return;
+        }
+
+        var restore = PreserveScroll?.Invoke();
+
+        // Update Rows in place when possible so the list keeps its scroll position (e.g. hiding newly queued rows)
+        var desired = visible.ToHashSet();
+        var current = Rows.ToHashSet();
+        int removals = Rows.Count(r => !desired.Contains(r));
+        int insertions = visible.Count(r => !current.Contains(r));
+        if (removals == Rows.Count || removals + insertions > 500)
+        {
+            Rows.Clear();
+            foreach (var r in visible) Rows.Add(r);
+            UpdatePicked();
+            restore?.Invoke();
+            return;
+        }
+
+        for (int i = Rows.Count - 1; i >= 0; i--)
+        {
+            if (!desired.Contains(Rows[i])) Rows.RemoveAt(i);
+        }
+        for (int i = 0; i < visible.Count; i++)
+        {
+            if (i >= Rows.Count || !ReferenceEquals(Rows[i], visible[i]))
+                Rows.Insert(i, visible[i]);
+        }
         UpdatePicked();
+        restore?.Invoke();
     }
 
     private void UpdatePicked()
