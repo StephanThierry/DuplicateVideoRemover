@@ -103,6 +103,8 @@ button.icon.del:hover:not(:disabled) { background: var(--grease-wash); color: va
 .q-cwait { grid-template-columns: 14px minmax(0, 2fr) minmax(0, 3fr) 70px 90px 34px 84px; }
 .q-cdone { grid-template-columns: minmax(0, 1fr) 120px 150px 150px 110px 130px; }
 .q-crow.q-chead { font-size: .78rem; font-weight: 600; color: var(--muted); border-top: 0; border-bottom: 1px solid var(--rule); }
+.q-sort { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+.q-sort:hover, .q-sort.active { color: var(--ink); }
 .q-crow .cname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-crow .cfolder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-crow .num { text-align: right; }

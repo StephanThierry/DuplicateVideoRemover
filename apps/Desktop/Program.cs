@@ -7,7 +7,8 @@ namespace DuplicateVideoRemover.Desktop;
 
 public static class Program
 {
-    public static AppController Controller { get; set; } = null!;
+    public static AppController? Controller { get; set; }
+    public static string[] Args { get; private set; } = [];
 
     // Usage: DuplicateVideoRemover.Desktop [--data <folder>] [--db <folder>]
     //   --data  folder with settings.json and output (or DVR_DATA). Default: the current folder if it
@@ -17,8 +18,7 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
-        Controller = AppController.Open(DataFolder(args), DataLocation.ResolveDatabaseFolder(args));
-        Controller.Scanner.ProgramName = "the desktop app";
+        Args = args;
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
 

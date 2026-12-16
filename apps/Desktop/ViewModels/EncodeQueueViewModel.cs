@@ -22,6 +22,9 @@ public partial class EncodeQueueViewModel : ObservableObject
     private Action? confirmed;                       // what "yes" does in the open confirmation
     private CancellationTokenSource? toastTimer;
     private readonly Dictionary<string, EncodeQueueRow> rows = new();
+    private IReadOnlyList<EncodeItemInfo> lastItems = Array.Empty<EncodeItemInfo>();
+    private FinishedSortColumn finishedSort = FinishedSortColumn.Status;
+    private bool finishedSortDescending = true;
     private int applyQueued;
     private string logKey = "";
 
@@ -83,6 +86,16 @@ public partial class EncodeQueueViewModel : ObservableObject
     [ObservableProperty] private string error = "";
     [ObservableProperty] private string waitingTitle = "Waiting";
     [ObservableProperty] private string finishedTitle = "Finished";
+    [ObservableProperty] private string videoHeader = "Video";
+    [ObservableProperty] private string statusHeader = "Status ▾";
+    [ObservableProperty] private string originalHeader = "Original";
+    [ObservableProperty] private string newFileHeader = "New file";
+    [ObservableProperty] private string savedHeader = "Saved";
+    public bool SortByVideo => finishedSort == FinishedSortColumn.Video;
+    public bool SortByStatus => finishedSort == FinishedSortColumn.Status;
+    public bool SortByOriginal => finishedSort == FinishedSortColumn.Original;
+    public bool SortByNewFile => finishedSort == FinishedSortColumn.NewFile;
+    public bool SortBySaved => finishedSort == FinishedSortColumn.Saved;
     [ObservableProperty] private string log = "";
     /// <summary>The number shown on the sidebar item: videos waiting or being encoded (empty when none).</summary>
     [ObservableProperty] private string badge = "";
@@ -117,6 +130,7 @@ public partial class EncodeQueueViewModel : ObservableObject
     private void Apply(EncodeProgress p)
     {
         var items = p.Items;
+        lastItems = items;
         var present = new HashSet<string>();
         foreach (var i in items)
         {
@@ -127,7 +141,7 @@ public partial class EncodeQueueViewModel : ObservableObject
         foreach (var gone in rows.Keys.Where(k => !present.Contains(k)).ToList()) rows.Remove(gone);
 
         Sync(Waiting, items.Where(i => i.Status == EncodeItemStatus.Queued).Select(i => rows[i.Id]).ToList());
-        Sync(Finished, items.Where(i => i.IsFinished).OrderByDescending(i => i.FinishedUtc).Select(i => rows[i.Id]).ToList());
+        SyncFinished(items);
         var running = p.Current;
         Current = running == null ? null : rows[running.Id];
 
@@ -168,6 +182,30 @@ public partial class EncodeQueueViewModel : ObservableObject
             if (at >= 0) list.Move(at, i); else list.Insert(i, wanted[i]);
         }
     }
+
+    [RelayCommand]
+    private void SortFinished(string column)
+    {
+        if (!Enum.TryParse<FinishedSortColumn>(column, out var target)) return;
+        if (finishedSort == target)
+            finishedSortDescending = !finishedSortDescending;
+        else
+        {
+            finishedSort = target;
+            finishedSortDescending = FinishedSort.DefaultDescending(target);
+        }
+        VideoHeader = FinishedSort.Header("Video", FinishedSortColumn.Video, finishedSort, finishedSortDescending);
+        StatusHeader = FinishedSort.Header("Status", FinishedSortColumn.Status, finishedSort, finishedSortDescending);
+        OriginalHeader = FinishedSort.Header("Original", FinishedSortColumn.Original, finishedSort, finishedSortDescending);
+        NewFileHeader = FinishedSort.Header("New file", FinishedSortColumn.NewFile, finishedSort, finishedSortDescending);
+        SavedHeader = FinishedSort.Header("Saved", FinishedSortColumn.Saved, finishedSort, finishedSortDescending);
+        foreach (var name in new[] { nameof(SortByVideo), nameof(SortByStatus), nameof(SortByOriginal), nameof(SortByNewFile), nameof(SortBySaved) })
+            OnPropertyChanged(name);
+        SyncFinished(lastItems);
+    }
+
+    private void SyncFinished(IReadOnlyList<EncodeItemInfo> items) =>
+        Sync(Finished, FinishedSort.Order(items.Where(i => i.IsFinished), finishedSort, finishedSortDescending).Select(i => rows[i.Id]).ToList());
 
     [RelayCommand] private void Start() => engine.Start();
     [RelayCommand] private void Stop() => engine.Stop();

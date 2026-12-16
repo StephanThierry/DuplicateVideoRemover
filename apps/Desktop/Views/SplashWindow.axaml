@@ -1,0 +1,29 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="DuplicateVideoRemover.Desktop.Views.SplashWindow"
+        Title="Duplicate Video Remover"
+        Icon="/Assets/appicon.ico"
+        Width="420" Height="210"
+        CanResize="False"
+        WindowDecorations="None"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource Sheet}">
+  <Border BorderBrush="{DynamicResource Rule}" BorderThickness="1" Padding="28">
+    <Grid RowDefinitions="Auto,*,Auto">
+      <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+        <Border Width="48" Height="48" CornerRadius="12" Background="{DynamicResource AccentWash}">
+          <Image Source="/Assets/appicon-32.png" Width="30" Height="30"/>
+        </Border>
+        <StackPanel VerticalAlignment="Center" Spacing="2">
+          <TextBlock Text="Duplicate Video Remover" FontSize="19" FontWeight="Bold" Foreground="{DynamicResource Ink}"/>
+          <TextBlock Text="Starting application..." Classes="muted small"/>
+        </StackPanel>
+      </StackPanel>
+
+      <StackPanel Grid.Row="2" Spacing="10">
+        <TextBlock x:Name="StatusText" Text="Loading database and settings..." Classes="muted small"/>
+        <ProgressBar x:Name="LoadProgress" Minimum="0" Maximum="100" Value="0" Height="4"/>
+      </StackPanel>
+    </Grid>
+  </Border>
+</Window>

@@ -224,4 +224,50 @@ namespace deepduplicates
         public static string Saved(EncodeProgress p) =>
             p.DoneOriginalBytes == 0 ? "" : $"{Fmt.Size(p.DoneOriginalBytes)} became {Fmt.Size(p.DoneNewBytes)} - saved {Fmt.Size(p.SavedBytes)} ({Percent(p.DoneOriginalBytes, p.DoneNewBytes)})";
     }
+
+    /// <summary>The columns of the Finished list in the encode queue, each sortable ascending or descending.</summary>
+    public enum FinishedSortColumn { Video, Status, Original, NewFile, Saved }
+
+    /// <summary>Sorts the finished encode queue items by any of the table's column headers.</summary>
+    public static class FinishedSort
+    {
+        public static bool DefaultDescending(FinishedSortColumn column) => column != FinishedSortColumn.Video;
+
+        public static double PercentSaved(EncodeItemInfo item) =>
+            HasPercentSaving(item) ? (double)(item.SizeBytes - item.OutputBytes) / item.SizeBytes : 0;
+
+        private static bool HasPercentSaving(EncodeItemInfo item) =>
+            item.Status is EncodeItemStatus.Done or EncodeItemStatus.AlreadyEncoded && !item.NewDeleted && item.SizeBytes > 0;
+
+        private static long SavingTieBreaker(EncodeItemInfo item) => HasPercentSaving(item) ? item.Saved : 0;
+
+        public static string Header(string label, FinishedSortColumn column, FinishedSortColumn active, bool descending) =>
+            column == active ? $"{label} {(descending ? "▾" : "▴")}" : label;
+
+        public static List<EncodeItemInfo> Order(IEnumerable<EncodeItemInfo> items, FinishedSortColumn column, bool descending)
+        {
+            var cmp = StringComparer.OrdinalIgnoreCase;
+            var list = items.ToList();
+            IOrderedEnumerable<EncodeItemInfo> ordered = column switch
+            {
+                FinishedSortColumn.Video => descending
+                    ? list.OrderByDescending(i => i.FileName, cmp).ThenBy(i => i.Path, cmp)
+                    : list.OrderBy(i => i.FileName, cmp).ThenBy(i => i.Path, cmp),
+                FinishedSortColumn.Status => descending
+                    ? list.OrderByDescending(i => i.FinishedUtc).ThenBy(i => i.Path, cmp)
+                    : list.OrderBy(i => i.FinishedUtc).ThenBy(i => i.Path, cmp),
+                FinishedSortColumn.Original => descending
+                    ? list.OrderByDescending(i => i.SizeBytes).ThenBy(i => i.Path, cmp)
+                    : list.OrderBy(i => i.SizeBytes).ThenBy(i => i.Path, cmp),
+                FinishedSortColumn.NewFile => descending
+                    ? list.OrderByDescending(i => i.HasCheck).ThenByDescending(i => i.OutputBytes).ThenBy(i => i.Path, cmp)
+                    : list.OrderByDescending(i => i.HasCheck).ThenBy(i => i.OutputBytes).ThenBy(i => i.Path, cmp),
+                FinishedSortColumn.Saved => descending
+                    ? list.OrderByDescending(HasPercentSaving).ThenByDescending(PercentSaved).ThenByDescending(SavingTieBreaker).ThenBy(i => i.Path, cmp)
+                    : list.OrderByDescending(HasPercentSaving).ThenBy(PercentSaved).ThenBy(SavingTieBreaker).ThenBy(i => i.Path, cmp),
+                _ => list.OrderByDescending(i => i.FinishedUtc).ThenBy(i => i.Path, cmp),
+            };
+            return ordered.ToList();
+        }
+    }
 }

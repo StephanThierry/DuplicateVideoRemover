@@ -34,6 +34,10 @@
     <Style Selector="Border.grip:pointerover > Path"><Setter Property="Fill" Value="{DynamicResource Accent}"/></Style>
     <Style Selector="Border.qrow.dragged"><Setter Property="Background" Value="{DynamicResource Raised}"/><Setter Property="BoxShadow" Value="0 8 24 0 #66000000"/>
       <Setter Property="CornerRadius" Value="6"/></Style>
+    <!-- Sortable column headers in the Finished compact table -->
+    <Style Selector="Button.sorthead"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="0,1"/><Setter Property="Foreground" Value="{DynamicResource Muted}"/><Setter Property="FontSize" Value="12"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Cursor" Value="Hand"/><Setter Property="HorizontalAlignment" Value="Left"/></Style>
+    <Style Selector="Button.sorthead:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/></Style>
+    <Style Selector="Button.sorthead.active"><Setter Property="Foreground" Value="{DynamicResource Ink}"/></Style>
   </UserControl.Styles>
 
   <Grid RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" Margin="12,16,12,12">
@@ -355,11 +359,11 @@
           <DockPanel IsVisible="{Binding ShowFinishedCompact}">
             <Border DockPanel.Dock="Top" Background="{DynamicResource Table}" BorderBrush="{DynamicResource Rule}" BorderThickness="0,1,0,1" Padding="12,3">
               <Grid ColumnDefinitions="*,120,140,140,110,76" ColumnSpacing="10">
-                <TextBlock Text="Video" Classes="muted small" FontWeight="SemiBold"/>
-                <TextBlock Grid.Column="1" Text="Status" Classes="muted small" FontWeight="SemiBold"/>
-                <TextBlock Grid.Column="2" Text="Original" Classes="muted small" FontWeight="SemiBold"/>
-                <TextBlock Grid.Column="3" Text="New file" Classes="muted small" FontWeight="SemiBold"/>
-                <TextBlock Grid.Column="4" Text="Saved" Classes="muted small" FontWeight="SemiBold"/>
+                <Button Classes="sorthead" Classes.active="{Binding SortByVideo}" Content="{Binding VideoHeader}" Command="{Binding SortFinishedCommand}" CommandParameter="Video" ToolTip.Tip="Sort by file name"/>
+                <Button Grid.Column="1" Classes="sorthead" Classes.active="{Binding SortByStatus}" Content="{Binding StatusHeader}" Command="{Binding SortFinishedCommand}" CommandParameter="Status" ToolTip.Tip="Sort by when it finished"/>
+                <Button Grid.Column="2" Classes="sorthead" Classes.active="{Binding SortByOriginal}" Content="{Binding OriginalHeader}" Command="{Binding SortFinishedCommand}" CommandParameter="Original" ToolTip.Tip="Sort by original file size"/>
+                <Button Grid.Column="3" Classes="sorthead" Classes.active="{Binding SortByNewFile}" Content="{Binding NewFileHeader}" Command="{Binding SortFinishedCommand}" CommandParameter="NewFile" ToolTip.Tip="Sort by new file size"/>
+                <Button Grid.Column="4" Classes="sorthead" Classes.active="{Binding SortBySaved}" Content="{Binding SavedHeader}" Command="{Binding SortFinishedCommand}" CommandParameter="Saved" ToolTip.Tip="Sort by percentage saved"/>
               </Grid>
             </Border>
             <ListBox Classes="rows" ItemsSource="{Binding Finished}" Background="Transparent">

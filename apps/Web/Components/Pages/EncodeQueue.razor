@@ -144,8 +144,18 @@
             }
             else
             {
-                var finished = p.Items.Where(i => i.IsFinished).OrderByDescending(i => i.FinishedUtc).ToList();
-                @if (compact) { <div class="q-crow q-cdone q-chead"><div>Video</div><div>Status</div><div>Original</div><div>New file</div><div>Saved</div><div></div></div> }
+                var finished = FinishedSort.Order(p.Items.Where(i => i.IsFinished), doneSort, doneSortDesc);
+                @if (compact)
+                {
+                    <div class="q-crow q-cdone q-chead">
+                        <button type="button" class="q-sort @(doneSort == FinishedSortColumn.Video ? "active" : "")" @onclick="() => SortFinished(FinishedSortColumn.Video)" title="Sort by file name">@FinishedSort.Header("Video", FinishedSortColumn.Video, doneSort, doneSortDesc)</button>
+                        <button type="button" class="q-sort @(doneSort == FinishedSortColumn.Status ? "active" : "")" @onclick="() => SortFinished(FinishedSortColumn.Status)" title="Sort by when it finished">@FinishedSort.Header("Status", FinishedSortColumn.Status, doneSort, doneSortDesc)</button>
+                        <button type="button" class="q-sort @(doneSort == FinishedSortColumn.Original ? "active" : "")" @onclick="() => SortFinished(FinishedSortColumn.Original)" title="Sort by original file size">@FinishedSort.Header("Original", FinishedSortColumn.Original, doneSort, doneSortDesc)</button>
+                        <button type="button" class="q-sort @(doneSort == FinishedSortColumn.NewFile ? "active" : "")" @onclick="() => SortFinished(FinishedSortColumn.NewFile)" title="Sort by new file size">@FinishedSort.Header("New file", FinishedSortColumn.NewFile, doneSort, doneSortDesc)</button>
+                        <button type="button" class="q-sort @(doneSort == FinishedSortColumn.Saved ? "active" : "")" @onclick="() => SortFinished(FinishedSortColumn.Saved)" title="Sort by percentage saved">@FinishedSort.Header("Saved", FinishedSortColumn.Saved, doneSort, doneSortDesc)</button>
+                        <div></div>
+                    </div>
+                }
                 @foreach (var i in finished.Take(doneShown))
                 {
                     @if (compact)
@@ -302,6 +312,13 @@
 
     private EncodeProgress p = new();
     private int waitShown = 100, doneShown = 100;
+    private FinishedSortColumn doneSort = FinishedSortColumn.Status;
+    private bool doneSortDesc = true;
+    private void SortFinished(FinishedSortColumn col)
+    {
+        if (doneSort == col) doneSortDesc = !doneSortDesc;
+        else { doneSort = col; doneSortDesc = FinishedSort.DefaultDescending(col); }
+    }
     private bool confirmDeletes = true;            // off: deleting needs no confirmation, not even where nothing can be restored
     private bool compact;                          // a table without pictures
     private bool waitOpen = true, doneOpen = true; // the lists can be collapsed to their header

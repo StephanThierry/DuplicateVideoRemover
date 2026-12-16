@@ -1127,3 +1127,64 @@ public class SameFrameTests : IDisposable
         }
     }
 }
+
+public class FinishedSortTests
+{
+    private static EncodeItemInfo Item(string id, string name, long sizeBytes, long outputBytes, DateTime finishedUtc,
+        EncodeItemStatus status = EncodeItemStatus.Done, bool newDeleted = false) =>
+        new(id, 1, $"c:/v/{name}", sizeBytes, 60, "x265", $"c:/v/{name}.mp4", status, "", outputBytes, 1, 30, 1,
+            finishedUtc.AddMinutes(-5), finishedUtc.AddMinutes(-1), finishedUtc, NewDeleted: newDeleted);
+
+    private static List<EncodeItemInfo> Sample()
+    {
+        var t = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        return new()
+        {
+            Item("b", "b.mp4", 200, 100, t.AddMinutes(2)),                                    // 50% saved
+            Item("a", "a.mp4", 1000, 200, t.AddMinutes(1)),                                   // 80% saved
+            Item("c", "c.mp4", 500, 600, t.AddMinutes(3)),                                    // -20% (bigger)
+            Item("f", "f.mp4", 300, 0, t.AddMinutes(4), EncodeItemStatus.Failed),             // no new file, no saving
+            Item("d", "d.mp4", 400, 100, t.AddMinutes(5), EncodeItemStatus.Done, newDeleted: true), // deleted new file -> no saving shown
+        };
+    }
+
+    [Fact]
+    public void VideoSortsByFileNameAscAndDesc()
+    {
+        var items = Sample();
+        Assert.Equal(new[] { "a", "b", "c", "d", "f" }, FinishedSort.Order(items, FinishedSortColumn.Video, false).Select(i => i.Id));
+        Assert.Equal(new[] { "f", "d", "c", "b", "a" }, FinishedSort.Order(items, FinishedSortColumn.Video, true).Select(i => i.Id));
+    }
+
+    [Fact]
+    public void StatusSortsByFinishedOrderAscAndDesc()
+    {
+        var items = Sample();
+        Assert.Equal(new[] { "a", "b", "c", "f", "d" }, FinishedSort.Order(items, FinishedSortColumn.Status, false).Select(i => i.Id));
+        Assert.Equal(new[] { "d", "f", "c", "b", "a" }, FinishedSort.Order(items, FinishedSortColumn.Status, true).Select(i => i.Id));
+    }
+
+    [Fact]
+    public void OriginalSortsByOriginalSizeAscAndDesc()
+    {
+        var items = Sample();
+        Assert.Equal(new[] { "b", "f", "d", "c", "a" }, FinishedSort.Order(items, FinishedSortColumn.Original, false).Select(i => i.Id));
+        Assert.Equal(new[] { "a", "c", "d", "f", "b" }, FinishedSort.Order(items, FinishedSortColumn.Original, true).Select(i => i.Id));
+    }
+
+    [Fact]
+    public void NewFileSortsByNewSizeWithMissingNewFileAtBottom()
+    {
+        var items = Sample();
+        Assert.Equal(new[] { "b", "d", "a", "c", "f" }, FinishedSort.Order(items, FinishedSortColumn.NewFile, false).Select(i => i.Id));
+        Assert.Equal(new[] { "c", "a", "b", "d", "f" }, FinishedSort.Order(items, FinishedSortColumn.NewFile, true).Select(i => i.Id));
+    }
+
+    [Fact]
+    public void SavedSortsByPercentSavedWithNonSavingItemsAtBottom()
+    {
+        var items = Sample();
+        Assert.Equal(new[] { "a", "b", "c", "d", "f" }, FinishedSort.Order(items, FinishedSortColumn.Saved, true).Select(i => i.Id));
+        Assert.Equal(new[] { "c", "b", "a", "d", "f" }, FinishedSort.Order(items, FinishedSortColumn.Saved, false).Select(i => i.Id));
+    }
+}
