@@ -4,7 +4,7 @@
 
 services:
   duplicate-video-remover:
-    image: ghcr.io/stephanthierry/duplicatevideoremover:latest
+    image: duplicatevideoremover-image:latest
     # Or build from source on the NAS:
     # build: ../..
     container_name: duplicate-video-remover
