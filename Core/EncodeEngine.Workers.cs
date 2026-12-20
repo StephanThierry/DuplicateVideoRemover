@@ -41,6 +41,11 @@ namespace deepduplicates
         bool CheckOk,
         bool HasCheckShots);
 
+    public sealed record WorkerEnqueueRequest(
+        IReadOnlyList<EncodeCandidate> Candidates,
+        EncodeSettings Settings,
+        bool Start = true);
+
     public sealed partial class EncodeEngine
     {
         private static readonly TimeSpan WorkerLeaseDuration = TimeSpan.FromSeconds(60);

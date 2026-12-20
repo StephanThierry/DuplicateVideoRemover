@@ -70,6 +70,12 @@ if (token != null)
     const string cookie = "dvr_token";
     app.Use(async (ctx, next) =>
     {
+        // Internal LAN worker & Desktop coordination endpoints require no token (LAN-only enforced on /api/workers/*)
+        if (ctx.Request.Path.StartsWithSegments("/api/workers", StringComparison.OrdinalIgnoreCase) && IsInternalRequest(ctx))
+        {
+            await next();
+            return;
+        }
         if (ctx.Request.Query["token"] == token)
         {
             ctx.Response.Cookies.Append(cookie, token, new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Strict });
@@ -174,6 +180,15 @@ workersApi.AddEndpointFilter(async (efc, next) =>
 });
 
 workersApi.MapGet("", () => Results.Ok(controller.Encoder.Current.Workers));
+workersApi.MapGet("/queue", () => Results.Ok(controller.Encoder.Current));
+workersApi.MapPost("/enqueue", (WorkerEnqueueRequest req) =>
+{
+    var res = controller.Encoder.Enqueue(req.Candidates, req.Settings);
+    if (req.Start) controller.Encoder.Start();
+    return Results.Ok(res);
+});
+workersApi.MapPost("/start", () => { controller.Encoder.Start(); return Results.Ok(); });
+workersApi.MapPost("/stop", () => { controller.Encoder.Stop(); return Results.Ok(); });
 workersApi.MapPost("/register", (WorkerRegistrationRequest req) =>
     Results.Ok(controller.Encoder.RegisterWorker(req)));
 workersApi.MapPost("/{workerId}/claim", (string workerId) =>

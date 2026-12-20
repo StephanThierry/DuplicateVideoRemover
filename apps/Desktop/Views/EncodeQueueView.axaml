@@ -88,51 +88,73 @@
         <Border IsVisible="{Binding HasError}" Background="{DynamicResource GreaseWash}" CornerRadius="6" Padding="12,10" Margin="0,4,0,0">
           <TextBlock Text="{Binding Error}" TextWrapping="Wrap"/>
         </Border>
+        <TextBlock Text="{Binding WorkersSummary}" Classes="muted small" IsVisible="{Binding HasWorkers}" Margin="0,2,0,0" TextWrapping="Wrap"/>
       </StackPanel>
     </Border>
 
-    <!-- The video being encoded now -->
-    <Border Grid.Row="2" Classes="panel" Padding="14,10" Margin="0,0,0,12" IsVisible="{Binding ShowCurrentCompact}">
-      <StackPanel Spacing="5" DataContext="{Binding Current}" x:DataType="vm:EncodeQueueRow">
-        <DockPanel>
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0" VerticalAlignment="Center">
-            <TextBlock Classes="muted small" VerticalAlignment="Center"><Run Text="{Binding Size}"/><Run Text=", "/><Run Text="{Binding Length}"/><Run Text=" - "/><Run Text="{Binding Summary}"/></TextBlock>
-            <Button Classes="icon tiny" Command="{Binding PlayOriginalCommand}" ToolTip.Tip="Play (opens the default player)" VerticalAlignment="Center">
-              <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="10" Height="10" Stretch="Uniform"/>
-            </Button>
-            <Button Classes="icon tiny del" Command="{Binding AskDeleteRunningCommand}" ToolTip.Tip="Stop encoding and delete original and encoded output" VerticalAlignment="Center">
-              <Path Data="M6,19 C6,20.1 6.9,21 8,21 L16,21 C17.1,21 18,20.1 18,19 L18,7 L6,7 Z M19,4 L15.5,4 L14.5,3 L9.5,3 L8.5,4 L5,4 L5,6 L19,6 Z" Fill="{Binding $parent[Button].Foreground}" Width="12" Height="12" Stretch="Uniform"/>
-            </Button>
-          </StackPanel>
-          <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-        </DockPanel>
-        <ProgressBar Classes="current" Value="{Binding Percent}" Maximum="100" Height="10" CornerRadius="5"/>
-        <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" FontSize="13"/>
-      </StackPanel>
-    </Border>
-    <Border Grid.Row="2" Classes="panel" Padding="16,14" Margin="0,0,0,12" IsVisible="{Binding ShowCurrentFull}">
-      <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="16" DataContext="{Binding Current}" x:DataType="vm:EncodeQueueRow">
-        <Border Background="{DynamicResource Frame}" CornerRadius="3" Padding="4" VerticalAlignment="Top">
-          <Image Source="{Binding Shot}" Width="168" Height="112" Stretch="UniformToFill"/>
-        </Border>
-        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6">
-          <Button Classes="icon" Command="{Binding PlayOriginalCommand}" ToolTip.Tip="Play (opens the default player)">
-            <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="14" Height="14"/>
-          </Button>
-          <Button Classes="icon del" Command="{Binding AskDeleteRunningCommand}" ToolTip.Tip="Stop encoding and delete original and encoded output">
-            <Path Data="M6,19 C6,20.1 6.9,21 8,21 L16,21 C17.1,21 18,20.1 18,19 L18,7 L6,7 Z M19,4 L15.5,4 L14.5,3 L9.5,3 L8.5,4 L5,4 L5,6 L19,6 Z" Fill="{Binding $parent[Button].Foreground}" Width="16" Height="16" Stretch="Uniform"/>
-          </Button>
-        </StackPanel>
-        <StackPanel Grid.Column="2" Spacing="6">
-          <TextBlock Text="Encoding now" Classes="muted small"/>
-          <TextBlock Text="{Binding FileName}" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-          <TextBlock Text="{Binding Folder}" Classes="muted small" TextTrimming="CharacterEllipsis"/>
-          <TextBlock Classes="muted small"><Run Text="{Binding Size}"/><Run Text=", "/><Run Text="{Binding Length}"/><Run Text=" - "/><Run Text="{Binding Summary}"/></TextBlock>
-          <ProgressBar Classes="current" Value="{Binding Percent}" Maximum="100" Height="12" CornerRadius="6" Margin="0,6,0,0"/>
-          <TextBlock Text="{Binding Detail}" TextWrapping="Wrap"/>
-        </StackPanel>
-      </Grid>
-    </Border>
+    <!-- The videos being encoded now (supports N parallel workers) -->
+    <ItemsControl Grid.Row="2" ItemsSource="{Binding RunningItems}" IsVisible="{Binding ShowCurrentCompact}" Margin="0,0,0,12">
+      <ItemsControl.ItemTemplate>
+        <DataTemplate x:DataType="vm:EncodeQueueRow">
+          <Border Classes="panel" Padding="14,10" Margin="0,0,0,8">
+            <StackPanel Spacing="5">
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0" VerticalAlignment="Center">
+                  <Border IsVisible="{Binding IsExternal}" Background="#2238bdf8" BorderBrush="#7738bdf8" BorderThickness="1" CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding WorkerBadge}" Foreground="#38bdf8" FontSize="11" FontWeight="SemiBold"/>
+                  </Border>
+                  <TextBlock Classes="muted small" VerticalAlignment="Center"><Run Text="{Binding Size}"/><Run Text=", "/><Run Text="{Binding Length}"/><Run Text=" - "/><Run Text="{Binding Summary}"/></TextBlock>
+                  <Button Classes="icon tiny" Command="{Binding PlayOriginalCommand}" ToolTip.Tip="Play (opens the default player)" VerticalAlignment="Center">
+                    <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="10" Height="10" Stretch="Uniform"/>
+                  </Button>
+                  <Button Classes="icon tiny del" Command="{Binding AskDeleteRunningCommand}" ToolTip.Tip="Stop encoding and delete original and encoded output" VerticalAlignment="Center">
+                    <Path Data="M6,19 C6,20.1 6.9,21 8,21 L16,21 C17.1,21 18,20.1 18,19 L18,7 L6,7 Z M19,4 L15.5,4 L14.5,3 L9.5,3 L8.5,4 L5,4 L5,6 L19,6 Z" Fill="{Binding $parent[Button].Foreground}" Width="12" Height="12" Stretch="Uniform"/>
+                  </Button>
+                </StackPanel>
+                <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+              </DockPanel>
+              <ProgressBar Classes="current" Value="{Binding Percent}" Maximum="100" Height="10" CornerRadius="5"/>
+              <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" FontSize="13"/>
+            </StackPanel>
+          </Border>
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
+
+    <ItemsControl Grid.Row="2" ItemsSource="{Binding RunningItems}" IsVisible="{Binding ShowCurrentFull}" Margin="0,0,0,12">
+      <ItemsControl.ItemTemplate>
+        <DataTemplate x:DataType="vm:EncodeQueueRow">
+          <Border Classes="panel" Padding="16,14" Margin="0,0,0,8">
+            <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="16">
+              <Border Background="{DynamicResource Frame}" CornerRadius="3" Padding="4" VerticalAlignment="Top">
+                <Image Source="{Binding Shot}" Width="168" Height="112" Stretch="UniformToFill"/>
+              </Border>
+              <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6">
+                <Button Classes="icon" Command="{Binding PlayOriginalCommand}" ToolTip.Tip="Play (opens the default player)">
+                  <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="14" Height="14"/>
+                </Button>
+                <Button Classes="icon del" Command="{Binding AskDeleteRunningCommand}" ToolTip.Tip="Stop encoding and delete original and encoded output">
+                  <Path Data="M6,19 C6,20.1 6.9,21 8,21 L16,21 C17.1,21 18,20.1 18,19 L18,7 L6,7 Z M19,4 L15.5,4 L14.5,3 L9.5,3 L8.5,4 L5,4 L5,6 L19,6 Z" Fill="{Binding $parent[Button].Foreground}" Width="16" Height="16" Stretch="Uniform"/>
+                </Button>
+              </StackPanel>
+              <StackPanel Grid.Column="2" Spacing="6">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Text="Encoding now" Classes="muted small" VerticalAlignment="Center"/>
+                  <Border IsVisible="{Binding IsExternal}" Background="#2238bdf8" BorderBrush="#7738bdf8" BorderThickness="1" CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding WorkerBadge}" Foreground="#38bdf8" FontSize="11" FontWeight="SemiBold"/>
+                  </Border>
+                </StackPanel>
+                <TextBlock Text="{Binding FileName}" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Text="{Binding Folder}" Classes="muted small" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Classes="muted small"><Run Text="{Binding Size}"/><Run Text=", "/><Run Text="{Binding Length}"/><Run Text=" - "/><Run Text="{Binding Summary}"/></TextBlock>
+                <ProgressBar Classes="current" Value="{Binding Percent}" Maximum="100" Height="12" CornerRadius="6" Margin="0,6,0,0"/>
+                <TextBlock Text="{Binding Detail}" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Grid>
+          </Border>
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
 
     <!-- Waiting and finished videos share the room that is left -->
     <Grid Grid.Row="4" RowSpacing="12" IsVisible="{Binding !IsEmpty}">

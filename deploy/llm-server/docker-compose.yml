@@ -10,7 +10,6 @@ services:
       - TZ=Europe/Copenhagen
       - DVR_DATA=/data
       - DVR_SERVER=${DVR_SERVER:-http://nas.protek.dk:8095}
-      - DVR_TOKEN=${DVR_TOKEN:-ea327bcfc59586f469fce223}
       - DVR_WORKER_NAME=${DVR_WORKER_NAME:-llm-server}
       - DVR_CONCURRENCY=${DVR_CONCURRENCY:-2}
     volumes:

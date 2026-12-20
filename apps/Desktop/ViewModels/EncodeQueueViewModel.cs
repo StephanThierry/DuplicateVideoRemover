@@ -28,13 +28,17 @@ public partial class EncodeQueueViewModel : ObservableObject
     private int applyQueued;
     private string logKey = "";
 
+    public ObservableCollection<EncodeQueueRow> RunningItems { get; } = new();
     public ObservableCollection<EncodeQueueRow> Waiting { get; } = new();
     public ObservableCollection<EncodeQueueRow> Finished { get; } = new();
+    private CoordinatorClient? coordinator;
 
     /// <summary>Set by the view: opens a folder in the file manager.</summary>
     public Func<string, Task>? OpenFolder { get; set; }
 
     [ObservableProperty] private EncodeQueueRow? current;
+    [ObservableProperty] private string workersSummary = "";
+    [ObservableProperty] private bool hasWorkers;
     [ObservableProperty] private bool isRunning;
     [ObservableProperty] private bool canStart;
     [ObservableProperty] private bool hasWaiting;
@@ -122,9 +126,31 @@ public partial class EncodeQueueViewModel : ObservableObject
         engine.ProgressChanged += _ =>
         {
             if (Interlocked.Exchange(ref applyQueued, 1) == 1) return;
-            Dispatcher.UIThread.Post(() => { Volatile.Write(ref applyQueued, 0); Apply(engine.Current); });
+            Dispatcher.UIThread.Post(() => { Volatile.Write(ref applyQueued, 0); if (coordinator == null) Apply(engine.Current); });
         };
         Apply(engine.Current);
+        _ = StartCoordinatorPollingAsync();
+    }
+
+    private async Task StartCoordinatorPollingAsync()
+    {
+        try
+        {
+            coordinator = await CoordinatorClient.DiscoverAsync();
+            if (coordinator == null) return;
+            while (true)
+            {
+                try
+                {
+                    var remote = await coordinator.GetQueueAsync();
+                    if (remote != null)
+                        Dispatcher.UIThread.Post(() => Apply(remote));
+                }
+                catch { }
+                await Task.Delay(TimeSpan.FromSeconds(2));
+            }
+        }
+        catch { }
     }
 
     private void Apply(EncodeProgress p)
@@ -140,10 +166,17 @@ public partial class EncodeQueueViewModel : ObservableObject
         }
         foreach (var gone in rows.Keys.Where(k => !present.Contains(k)).ToList()) rows.Remove(gone);
 
+        Sync(RunningItems, p.RunningItems.Select(i => rows[i.Id]).ToList());
         Sync(Waiting, items.Where(i => i.Status == EncodeItemStatus.Queued).Select(i => rows[i.Id]).ToList());
         SyncFinished(items);
         var running = p.Current;
         Current = running == null ? null : rows[running.Id];
+
+        HasWorkers = p.Workers.Count > 0;
+        WorkersSummary = p.Workers.Count == 0
+            ? ""
+            : $"Workers ({p.Workers.Count(w => w.IsOnline)} online): " +
+              string.Join(", ", p.Workers.Select(w => $"{w.Name} ({w.BusySlots}/{w.Concurrency})"));
 
         IsRunning = p.Running;
         CanStart = !p.Running && p.QueuedCount > 0;
@@ -207,8 +240,39 @@ public partial class EncodeQueueViewModel : ObservableObject
     private void SyncFinished(IReadOnlyList<EncodeItemInfo> items) =>
         Sync(Finished, FinishedSort.Order(items.Where(i => i.IsFinished), finishedSort, finishedSortDescending).Select(i => rows[i.Id]).ToList());
 
-    [RelayCommand] private void Start() => engine.Start();
-    [RelayCommand] private void Stop() => engine.Stop();
+    [RelayCommand]
+    private async Task Start()
+    {
+        if (coordinator != null)
+        {
+            var localQueued = engine.Current.Items.Where(i => i.Status == EncodeItemStatus.Queued).ToList();
+            if (localQueued.Count > 0)
+            {
+                var cands = localQueued.Select(i => new EncodeCandidate
+                {
+                    Id = i.VideoId,
+                    Path = i.Path,
+                    SizeBytes = i.SizeBytes,
+                    DurationSeconds = i.DurationSeconds
+                }).ToList();
+                await coordinator.EnqueueAsync(cands, app.Settings.EncodeOrDefault(), start: true);
+                engine.ClearQueued();
+            }
+            else
+            {
+                await coordinator.StartAsync();
+            }
+            return;
+        }
+        engine.Start();
+    }
+
+    [RelayCommand]
+    private async Task Stop()
+    {
+        if (coordinator != null) { await coordinator.StopAsync(); return; }
+        engine.Stop();
+    }
     [RelayCommand] private void SkipCurrent() => engine.SkipCurrent();
     [RelayCommand] private void ClearWaiting() => engine.ClearQueued();
     [RelayCommand] private void ClearDeleted() => engine.ClearDeleted();
@@ -358,6 +422,8 @@ public partial class EncodeQueueRow : ObservableObject
     public string Summary { get; }
 
     [ObservableProperty] private string statusText = "";
+    [ObservableProperty] private bool isExternal;
+    [ObservableProperty] private string workerBadge = "";
     // While a waiting video is dragged: the card being moved (lifted)
     [ObservableProperty] private bool isDragged;
     [ObservableProperty] private string detail = "";
@@ -430,6 +496,8 @@ public partial class EncodeQueueRow : ObservableObject
     public void Update(EncodeItemInfo i)
     {
         StatusText = EncodeText.Status(i);
+        IsExternal = i.IsExternal;
+        WorkerBadge = i.IsExternal ? $"External · {i.WorkerName ?? i.WorkerId}" : "";
         Detail = i.Status == EncodeItemStatus.Running ? EncodeText.CurrentDetail(i) : "";
         Percent = i.Fraction * 100;
         IsRunning = i.Status == EncodeItemStatus.Running;
