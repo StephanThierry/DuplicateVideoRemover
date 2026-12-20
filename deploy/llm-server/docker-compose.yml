@@ -10,8 +10,15 @@ services:
       - TZ=Europe/Copenhagen
       - DVR_DATA=/data
       - DVR_SERVER=${DVR_SERVER:-http://nas.protek.dk:8095}
+      - DVR_TOKEN=${DVR_TOKEN:-}
       - DVR_WORKER_NAME=${DVR_WORKER_NAME:-llm-server}
       - DVR_CONCURRENCY=${DVR_CONCURRENCY:-2}
+      - DVR_SMB_HOST=${DVR_SMB_HOST:-nas.protek.dk}
+      - DVR_SMB_SHARE=${DVR_SMB_SHARE:-video}
+      - DVR_SMB_USER=${DVR_SMB_USER:-}
+      - DVR_SMB_PASS=${DVR_SMB_PASS:-}
+      - DVR_SMB_DOMAIN=${DVR_SMB_DOMAIN:-}
+      - DVR_SMB_PREFIX=${DVR_SMB_PREFIX:-/videos,/volume1/video}
     volumes:
       - dvr-worker-data:/data
       # Mount your NAS video share on the host (e.g. /mnt/nas-video) and uncomment below:

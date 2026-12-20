@@ -45,8 +45,10 @@ if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri) || !IsInternalHost(
 }
 
 string ffmpegPath = Arg("--ffmpeg") ?? Env("DVR_FFMPEG") ?? "ffmpeg";
+var smbConfig = SmbConfig.FromEnvironment();
 var encoders = DetectEncoders(ffmpegPath);
-Console.WriteLine($"Worker '{workerName}' ({workerId}) | concurrency={concurrency} | encoders={string.Join(", ", encoders)} | server={serverUrl}");
+string smbInfo = smbConfig.HasDefaultShare ? $" | smb=\\\\{smbConfig.Host}\\{smbConfig.Share}" : "";
+Console.WriteLine($"Worker '{workerName}' ({workerId}) | concurrency={concurrency} | encoders={string.Join(", ", encoders)} | server={serverUrl}{smbInfo}");
 
 using var http = new HttpClient { BaseAddress = new Uri(serverUrl), Timeout = TimeSpan.FromSeconds(30) };
 if (!string.IsNullOrWhiteSpace(token))
@@ -119,15 +121,45 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
 
         string localSrc = PathMapper.ToLocal(job.Path);
         string localDst = PathMapper.ToLocal(job.OutputPath);
-        string partPath = EncodePlanner.PartPath(localDst);
-        Console.WriteLine($"[slot {slot}] Encoding {Path.GetFileName(localSrc)} -> {localDst}");
+        SmbLocation? smbSrc = null;
+        SmbLocation? smbDst = null;
+        string? tempSmbDir = null;
 
         if (!File.Exists(localSrc))
         {
-            await CompleteAsync(job.JobId, EncodeItemStatus.Failed, job.OutputPath, 0,
-                $"Source not reachable on worker: {localSrc} (check pathmapping.json)", "", false, false, ct);
-            continue;
+            smbSrc = SmbFileTransport.TryResolve(job.Path, smbConfig)
+                  ?? SmbFileTransport.TryResolve(localSrc, smbConfig);
+            smbDst = SmbFileTransport.TryResolve(job.OutputPath, smbConfig)
+                  ?? SmbFileTransport.TryResolve(localDst, smbConfig);
+
+            if (smbSrc == null || smbDst == null)
+            {
+                await CompleteAsync(job.JobId, EncodeItemStatus.Failed, job.OutputPath, 0,
+                    $"Source not reachable on worker: {localSrc} (check pathmapping.json or DVR_SMB_* settings)", "", false, false, ct);
+                continue;
+            }
+
+            tempSmbDir = Path.Combine(Path.GetTempPath(), "dvr-worker-smb", job.JobId);
+            Directory.CreateDirectory(tempSmbDir);
+            localSrc = Path.Combine(tempSmbDir, "in" + Path.GetExtension(job.Path));
+            localDst = Path.Combine(tempSmbDir, "out" + Path.GetExtension(job.OutputPath));
+
+            try
+            {
+                Console.WriteLine($"[slot {slot}] SMB download \\\\{smbSrc.Host}\\{smbSrc.Share}\\{smbSrc.RelativePath}");
+                await Task.Run(() => SmbFileTransport.Download(smbSrc, smbConfig, localSrc, ct), ct);
+            }
+            catch (Exception ex)
+            {
+                TryDeleteDir(tempSmbDir);
+                await CompleteAsync(job.JobId, EncodeItemStatus.Failed, job.OutputPath, 0,
+                    $"SMB download failed: {ex.Message}", "", false, false, ct);
+                continue;
+            }
         }
+
+        string partPath = EncodePlanner.PartPath(localDst);
+        Console.WriteLine($"[slot {slot}] Encoding {Path.GetFileName(localSrc)} -> {localDst}");
 
         Directory.CreateDirectory(Path.GetDirectoryName(localDst)!);
         var argsList = EncodePlanner.Arguments(localSrc, job.Settings, partPath);
@@ -188,6 +220,7 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
         if (proc.ExitCode != 0 || !File.Exists(partPath))
         {
             TryDelete(partPath);
+            if (tempSmbDir != null) TryDeleteDir(tempSmbDir);
             string errMsg;
             lock (tail) errMsg = string.Join(" | ", tail.TakeLast(3));
             await CompleteAsync(job.JobId, EncodeItemStatus.Failed, job.OutputPath, 0,
@@ -218,6 +251,26 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
             }
         }
         catch { /* check is best-effort */ }
+
+        if (smbDst != null)
+        {
+            try
+            {
+                Console.WriteLine($"[slot {slot}] SMB upload \\\\{smbDst.Host}\\{smbDst.Share}\\{smbDst.RelativePath}");
+                await Task.Run(() => SmbFileTransport.Upload(smbDst, smbConfig, localDst, ct), ct);
+            }
+            catch (Exception ex)
+            {
+                if (tempSmbDir != null) TryDeleteDir(tempSmbDir);
+                await CompleteAsync(job.JobId, EncodeItemStatus.Failed, job.OutputPath, 0,
+                    $"SMB upload failed: {ex.Message}", checkMsg, checkOk, hasShots, ct);
+                continue;
+            }
+            finally
+            {
+                if (tempSmbDir != null) TryDeleteDir(tempSmbDir);
+            }
+        }
 
         await CompleteAsync(job.JobId, EncodeItemStatus.Done, job.OutputPath, outBytes,
             "", checkMsg, checkOk, hasShots, ct);
@@ -273,3 +326,4 @@ static List<string> DetectEncoders(string ffmpeg)
 }
 
 static void TryDelete(string p) { try { if (File.Exists(p)) File.Delete(p); } catch { } }
+static void TryDeleteDir(string p) { try { if (Directory.Exists(p)) Directory.Delete(p, recursive: true); } catch { } }
