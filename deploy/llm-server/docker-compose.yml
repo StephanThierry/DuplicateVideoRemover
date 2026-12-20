@@ -1,0 +1,21 @@
+services:
+  duplicate-video-remover:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: duplicate-video-remover
+    restart: unless-stopped
+    ports:
+      - "8098:8080"
+      - "8097:8097/udp"
+    environment:
+      - TZ=Europe/Copenhagen
+      - DVR_URLS=http://0.0.0.0:8080
+      - DVR_PUBLIC_URL=http://192.168.15.221:8098
+      - DVR_BEACON_PORT=8097
+      - DVR_ALLOW_LOCAL_ENCODE=false
+    volumes:
+      - dvr-data:/data
+
+volumes:
+  dvr-data:

@@ -1,0 +1,268 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using deepduplicates;
+
+// Headless N-thread encode worker for DuplicateVideoRemover.
+// Connects to the coordinator over internal LAN (via --server or UDP beacon),
+// reads/writes video files directly on the shared filesystem using PathMapper,
+// and reports progress/results back to the coordinator.
+
+string? Arg(string name) => DataLocation.Arg(args, name);
+string? Env(string name) => string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name)) ? null : Environment.GetEnvironmentVariable(name);
+
+string dataFolder = DataLocation.ResolveDataFolder(args, Directory.GetCurrentDirectory());
+Directory.CreateDirectory(dataFolder);
+PathMapper.Load(dataFolder);
+
+string? serverUrl = Arg("--server") ?? Env("DVR_SERVER");
+string? token = Arg("--token") ?? Env("DVR_TOKEN");
+string workerName = Arg("--name") ?? Env("DVR_WORKER_NAME") ?? Environment.MachineName;
+int concurrency = int.TryParse(Arg("--concurrency") ?? Env("DVR_CONCURRENCY"), out var c) ? Math.Clamp(c, 1, 32) : 2;
+int beaconPort = int.TryParse(Arg("--beacon-port") ?? Env("DVR_BEACON_PORT"), out var bp) ? bp : UdpBeaconBroadcaster.DefaultPort;
+string workerId = $"{workerName}-{Environment.ProcessId}".ToLowerInvariant().Replace(' ', '-');
+
+if (string.IsNullOrWhiteSpace(serverUrl))
+{
+    Console.WriteLine($"Listening for LAN UDP beacon on port {beaconPort}...");
+    var discovered = await UdpBeaconBroadcaster.DiscoverAsync(beaconPort, TimeSpan.FromSeconds(15));
+    if (discovered == null)
+    {
+        Console.Error.WriteLine("No coordinator discovered on LAN. Pass --server http://<lan-ip>:<port>.");
+        return 1;
+    }
+    serverUrl = discovered.Url;
+    Console.WriteLine($"Discovered coordinator '{discovered.Host}' at {serverUrl}");
+}
+
+serverUrl = serverUrl.TrimEnd('/');
+if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri) || !IsInternalHost(uri.Host))
+{
+    Console.Error.WriteLine($"Refusing non-LAN coordinator URL '{serverUrl}'. This worker only operates on internal networks.");
+    return 1;
+}
+
+string ffmpegPath = Arg("--ffmpeg") ?? Env("DVR_FFMPEG") ?? "ffmpeg";
+var encoders = DetectEncoders(ffmpegPath);
+Console.WriteLine($"Worker '{workerName}' ({workerId}) | concurrency={concurrency} | encoders={string.Join(", ", encoders)} | server={serverUrl}");
+
+using var http = new HttpClient { BaseAddress = new Uri(serverUrl), Timeout = TimeSpan.FromSeconds(30) };
+if (!string.IsNullOrWhiteSpace(token))
+    http.DefaultRequestHeaders.Add("X-Dvr-Token", token);
+
+var regReq = new WorkerRegistrationRequest(workerId, workerName, Environment.OSVersion.Platform.ToString(), concurrency, encoders);
+var regResp = await http.PostAsJsonAsync("/api/workers/register", regReq);
+if (!regResp.IsSuccessStatusCode)
+{
+    Console.Error.WriteLine($"Failed to register with coordinator: HTTP {(int)regResp.StatusCode} {await regResp.Content.ReadAsStringAsync()}");
+    return 1;
+}
+
+using var cts = new CancellationTokenSource();
+Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+
+// Idle heartbeat loop so coordinator always sees worker as online
+var idleHeartbeat = Task.Run(async () =>
+{
+    while (!cts.IsCancellationRequested)
+    {
+        try
+        {
+            await http.PostAsJsonAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/heartbeat",
+                new WorkerHeartbeatRequest(null, 0, 0, 0, 0), cts.Token);
+        }
+        catch { }
+        try { await Task.Delay(TimeSpan.FromSeconds(20), cts.Token); }
+        catch (OperationCanceledException) { break; }
+    }
+});
+
+var slots = Enumerable.Range(1, concurrency).Select(slot => RunSlotAsync(slot, cts.Token)).ToArray();
+await Task.WhenAll(slots);
+await idleHeartbeat;
+return 0;
+
+async Task RunSlotAsync(int slot, CancellationToken ct)
+{
+    string tempChecksDir = Path.Combine(Path.GetTempPath(), "dvr-worker-checks");
+    Directory.CreateDirectory(tempChecksDir);
+    var checker = new EncodeChecker(new ProcessEncodeRunner());
+    while (!ct.IsCancellationRequested)
+    {
+        WorkerClaimedJob? job = null;
+        try
+        {
+            var resp = await http.PostAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/claim", null, ct);
+            if (resp.StatusCode == HttpStatusCode.NoContent)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(3), ct);
+                continue;
+            }
+            if (resp.IsSuccessStatusCode)
+                job = await resp.Content.ReadFromJsonAsync<WorkerClaimedJob>(cancellationToken: ct);
+        }
+        catch (OperationCanceledException) { break; }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[slot {slot}] claim error: {ex.Message}");
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            continue;
+        }
+
+        if (job == null)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3), ct);
+            continue;
+        }
+
+        string localSrc = PathMapper.ToLocal(job.Path);
+        string localDst = PathMapper.ToLocal(job.OutputPath);
+        string partPath = EncodePlanner.PartPath(localDst);
+        Console.WriteLine($"[slot {slot}] Encoding {Path.GetFileName(localSrc)} -> {localDst}");
+
+        if (!File.Exists(localSrc))
+        {
+            await CompleteAsync(job.JobId, EncodeItemStatus.Failed, job.OutputPath, 0,
+                $"Source not reachable on worker: {localSrc} (check pathmapping.json)", "", false, false, ct);
+            continue;
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(localDst)!);
+        var argsList = EncodePlanner.Arguments(localSrc, job.Settings, partPath);
+        using var proc = new Process
+        {
+            StartInfo = new ProcessStartInfo(ffmpegPath)
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            }
+        };
+        foreach (var a in argsList) proc.StartInfo.ArgumentList.Add(a);
+
+        double lastFraction = 0, lastFps = 0, lastSpeed = 0;
+        var tail = new Queue<string>();
+        var lastHb = DateTime.UtcNow;
+
+        proc.Start();
+        var stderrTask = Task.Run(async () =>
+        {
+            while (await proc.StandardError.ReadLineAsync(ct) is { } line)
+            {
+                lock (tail)
+                {
+                    tail.Enqueue(line);
+                    if (tail.Count > 20) tail.Dequeue();
+                }
+            }
+        }, ct);
+
+        while (await proc.StandardOutput.ReadLineAsync(ct) is { } line)
+        {
+            var eq = line.IndexOf('=');
+            if (eq <= 0) continue;
+            var k = line[..eq];
+            var v = line[(eq + 1)..];
+            if (k == "out_time_us" && long.TryParse(v, out var us) && job.DurationSeconds > 0)
+                lastFraction = Math.Clamp(us / 1_000_000.0 / job.DurationSeconds, 0, 0.999);
+            else if (k == "fps" && double.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var fps))
+                lastFps = fps;
+            else if (k == "speed" && v.EndsWith("x") && double.TryParse(v[..^1], System.Globalization.CultureInfo.InvariantCulture, out var spd))
+                lastSpeed = spd;
+
+            if (DateTime.UtcNow - lastHb >= TimeSpan.FromSeconds(3))
+            {
+                lastHb = DateTime.UtcNow;
+                long partBytes = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
+                _ = http.PostAsJsonAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/heartbeat",
+                    new WorkerHeartbeatRequest(job.JobId, lastFraction, lastFps, lastSpeed, partBytes), ct);
+            }
+        }
+
+        await proc.WaitForExitAsync(ct);
+        await stderrTask;
+
+        if (proc.ExitCode != 0 || !File.Exists(partPath))
+        {
+            TryDelete(partPath);
+            string errMsg;
+            lock (tail) errMsg = string.Join(" | ", tail.TakeLast(3));
+            await CompleteAsync(job.JobId, EncodeItemStatus.Failed, job.OutputPath, 0,
+                $"ffmpeg exit {proc.ExitCode}: {errMsg}", "", false, false, ct);
+            continue;
+        }
+
+        File.Move(partPath, localDst, overwrite: true);
+        long outBytes = new FileInfo(localDst).Length;
+
+        bool checkOk = true;
+        string checkMsg = "Encoded by external worker";
+        bool hasShots = false;
+        try
+        {
+            var chk = await checker.CheckAsync(ffmpegPath, localDst, job.DurationSeconds, tempChecksDir, job.JobId, ct);
+            checkOk = chk.Valid;
+            checkMsg = chk.Valid ? chk.Summary : chk.Problem;
+            string shot = EncodeChecker.ShotPath(tempChecksDir, job.JobId, 1);
+            if (File.Exists(shot))
+            {
+                await using var fs = File.OpenRead(shot);
+                using var content = new StreamContent(fs);
+                content.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
+                var up = await http.PostAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/checkshot/{Uri.EscapeDataString(job.JobId)}", content, ct);
+                hasShots = up.IsSuccessStatusCode;
+                TryDelete(shot);
+            }
+        }
+        catch { /* check is best-effort */ }
+
+        await CompleteAsync(job.JobId, EncodeItemStatus.Done, job.OutputPath, outBytes,
+            "", checkMsg, checkOk, hasShots, ct);
+        Console.WriteLine($"[slot {slot}] Done {Path.GetFileName(localDst)} ({Fmt.Size(outBytes)})");
+    }
+}
+
+async Task CompleteAsync(string jobId, EncodeItemStatus status, string outPath, long outBytes,
+    string msg, string check, bool checkOk, bool hasShots, CancellationToken ct)
+{
+    await http.PostAsJsonAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/complete",
+        new WorkerCompleteRequest(jobId, status, outPath, outBytes, msg, check, checkOk, hasShots), ct);
+}
+
+static bool IsInternalHost(string host)
+{
+    if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)) return true;
+    if (IPAddress.TryParse(host, out var ip))
+        return IPAddress.IsLoopback(ip) || UdpBeaconBroadcaster.IsPrivateIPv4(ip);
+    // Allow .local / single-label LAN hostnames (e.g., "nas", "synology.local")
+    return !host.Contains('.') || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".lan", StringComparison.OrdinalIgnoreCase);
+}
+
+static List<string> DetectEncoders(string ffmpeg)
+{
+    var found = new List<string> { "libx265", "libx264" };
+    try
+    {
+        using var p = Process.Start(new ProcessStartInfo(ffmpeg, "-hide_banner -encoders")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        });
+        if (p != null)
+        {
+            var output = p.StandardOutput.ReadToEnd();
+            p.WaitForExit(3000);
+            if (output.Contains("hevc_nvenc")) found.Insert(0, "hevc_nvenc");
+            if (output.Contains("h264_nvenc")) found.Insert(0, "h264_nvenc");
+        }
+    }
+    catch { }
+    return found;
+}
+
+static void TryDelete(string p) { try { if (File.Exists(p)) File.Delete(p); } catch { } }

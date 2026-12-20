@@ -46,6 +46,6 @@ ENV DVR_DATA=/data \
 # shared folders instead (docker-compose: user: "1026:100") - see docker-compose.yml.
 USER app
 VOLUME /data
-EXPOSE 8080
+EXPOSE 8080 8097/udp
 WORKDIR /data
 ENTRYPOINT ["dotnet", "/app/web/DuplicateVideoRemover.Web.dll", "--no-browser"]

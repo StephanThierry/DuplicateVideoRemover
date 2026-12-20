@@ -1,0 +1,22 @@
+# Synology Container Manager Project — Duplicate Video Remover Coordinator
+# Paste this file into: Container Manager > Project > Create
+# Strictly internal LAN only (no internet exposure).
+
+services:
+  duplicate-video-remover:
+    image: ghcr.io/stephanthierry/duplicatevideoremover:latest
+    # Or build from source on the NAS:
+    # build: ../..
+    container_name: duplicate-video-remover
+    restart: unless-stopped
+    network_mode: host
+    user: "${NAS_UID:-1026}:${NAS_GID:-100}"
+    environment:
+      - TZ=Europe/Copenhagen
+      - DVR_URLS=http://0.0.0.0:${DVR_PORT:-8095}
+      - DVR_BEACON_PORT=${DVR_BEACON_PORT:-8097}
+      - DVR_ALLOW_LOCAL_ENCODE=${DVR_ALLOW_LOCAL_ENCODE:-false}
+      # - DVR_TOKEN=${DVR_TOKEN:-}   # Leave unset to auto-generate in /data/.token
+    volumes:
+      - ${NAS_DATA_DIR:-/volume1/docker/duplicate-video-remover}:/data
+      - ${NAS_VIDEO_DIR:-/volume1/video}:/videos/video

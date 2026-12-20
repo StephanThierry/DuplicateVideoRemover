@@ -64,14 +64,38 @@
             {
                 <div class="notice warn"><p><strong>Stopped:</strong> @p.Error</p></div>
             }
+            <div class="workers-bar">
+                <label class="inline" title="When unchecked, this server only coordinates the queue and lets external PC workers do all encoding">
+                    <input type="checkbox" checked="@p.AllowLocalEncode" @onchange="e => App.Encoder.AllowLocalEncode = (bool)(e.Value ?? true)" />
+                    Encode locally on this server
+                </label>
+                @if (p.Workers.Count > 0)
+                {
+                    <div class="worker-chips">
+                        @foreach (var w in p.Workers)
+                        {
+                            <span class="worker-chip @(w.IsOnline ? "online" : "offline")" title="@w.Os · @string.Join(", ", w.Encoders)">
+                                <span class="dot"></span>
+                                <strong>@w.Name</strong> · @w.BusySlots/@w.Concurrency threads @(w.IsOnline ? "" : "(offline)")
+                            </span>
+                        }
+                    </div>
+                }
+            </div>
         </section>
 
-        @if (p.Current is { } now)
+        @foreach (var now in p.RunningItems)
         {
             <section class="panel q-current @(compact ? "compact" : "")" aria-live="polite">
                 @if (!compact) { <img src="shots/@(now.VideoId)_2.png" alt="" onerror="this.style.visibility='hidden'" /> }
                 <div>
-                    <div class="muted" style="font-size:.85rem">Encoding now</div>
+                    <div class="inline" style="gap:8px;align-items:center">
+                        <span class="muted" style="font-size:.85rem">Encoding now</span>
+                        @if (now.IsExternal)
+                        {
+                            <span class="ext-badge" title="Encoded on external PC worker @now.WorkerName">External · @(now.WorkerName ?? now.WorkerId)</span>
+                        }
+                    </div>
                     <div class="name">@now.FileName</div>
                     <div class="muted" style="font-size:.85rem;word-break:break-all">@now.Folder</div>
                     <div class="muted" style="font-size:.85rem">@Fmt.Size(now.SizeBytes), @Fmt.Duration(now.DurationSeconds) - @now.Summary</div>

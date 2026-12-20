@@ -82,6 +82,9 @@ namespace deepduplicates
         [System.Text.Json.Serialization.JsonIgnore] public double Fraction { get; set; }
         [System.Text.Json.Serialization.JsonIgnore] public double Fps { get; set; }
         [System.Text.Json.Serialization.JsonIgnore] public double Speed { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore] public string? WorkerId { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore] public string? WorkerName { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore] public DateTime? LeaseExpiresUtc { get; set; }
     }
 
     /// <summary>What happened to the videos handed to <see cref="EncodeEngine.Enqueue"/>.</summary>
@@ -93,7 +96,7 @@ namespace deepduplicates
     /// for <see cref="Start"/> (a server can call it at start-up). Each video is written to "name.mp4.part" and
     /// only gets its real name when FFmpeg has finished, so a stop, crash or scan never meets half a video.
     /// </summary>
-    public sealed class EncodeEngine
+    public sealed partial class EncodeEngine
     {
         private const int KeepFinished = 300, KeepLog = 300;
 
@@ -173,8 +176,14 @@ namespace deepduplicates
         /// <summary>Starts (or resumes) encoding what is waiting.</summary>
         public void Start()
         {
-            lock (sync) { halted = false; error = ""; }
-            StartWorker();
+            bool runLocal;
+            lock (sync)
+            {
+                halted = false;
+                error = "";
+                runLocal = allowLocalEncode;
+            }
+            if (runLocal) StartWorker();
             Publish();
         }
 
@@ -535,7 +544,7 @@ namespace deepduplicates
         {
             lock (sync)
             {
-                if (running || !items.Any(i => i.Status == EncodeItemStatus.Queued)) return;
+                if (!allowLocalEncode || running || !items.Any(i => i.Status == EncodeItemStatus.Queued)) return;
                 running = true;
                 workerCts = new CancellationTokenSource();
                 var token = workerCts.Token;
@@ -782,15 +791,17 @@ namespace deepduplicates
                 // Time left: the speed of this run so far, in video seconds per second (the running video counts as far as it got)
                 var cur = items.FirstOrDefault(i => i.Status == EncodeItemStatus.Running);
                 double media = encodedMediaSeconds + (cur != null ? cur.DurationSeconds * cur.Fraction : 0);
+                bool anyRunning = running || items.Any(i => i.Status == EncodeItemStatus.Running);
                 double wallTime = encodeWallSeconds + (cur?.StartedUtc is DateTime st ? (DateTime.UtcNow - st).TotalSeconds : 0);
-                TimeSpan? remaining = running && media >= 20 && wallTime >= 5 && total > done
+                TimeSpan? remaining = anyRunning && media >= 20 && wallTime >= 5 && total > done
                     ? TimeSpan.FromSeconds((total - done) / (media / wallTime))
                     : null;
 
-                var end = running ? DateTime.UtcNow : runEndUtc ?? runStartUtc;
+                var end = anyRunning ? DateTime.UtcNow : runEndUtc ?? runStartUtc;
                 return new EncodeProgress
                 {
-                    Items = infos, Running = running, Halted = halted, Error = error, Log = log.ToList(),
+                    Items = infos, Workers = GetWorkersLocked(), AllowLocalEncode = allowLocalEncode,
+                    Running = anyRunning, Halted = halted, Error = error, Log = log.ToList(),
                     Elapsed = runStartUtc == default ? TimeSpan.Zero : end - runStartUtc,
                     Remaining = remaining, Fraction = fraction,
                 };
@@ -799,7 +810,8 @@ namespace deepduplicates
 
         private static EncodeItemInfo ToInfo(EncodeItem i) => new(i.Id, i.VideoId, i.Path, i.SizeBytes, i.DurationSeconds,
             EncodeText.Summary(i.Settings), i.OutputPath, i.Status, i.Message, i.OutputBytes, i.Fraction, i.Fps, i.Speed,
-            i.QueuedUtc, i.StartedUtc, i.FinishedUtc, i.Check, i.CheckOk, i.HasCheckShots, i.OriginalDeleted, i.NewDeleted);
+            i.QueuedUtc, i.StartedUtc, i.FinishedUtc, i.Check, i.CheckOk, i.HasCheckShots, i.OriginalDeleted, i.NewDeleted,
+            i.WorkerId, i.WorkerName, !string.IsNullOrEmpty(i.WorkerId));
 
         /// <summary>The kept pictures of the checked new file of a video, for the interfaces.</summary>
         public string CheckShotPath(string itemId, int n) => EncodeChecker.ShotPath(checksFolder, itemId, n);

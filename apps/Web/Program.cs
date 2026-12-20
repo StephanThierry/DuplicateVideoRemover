@@ -35,6 +35,11 @@ builder.WebHost.UseStaticWebAssets();
 var controller = AppController.Open(dataFolder, databaseFolder);
 controller.Scanner.ProgramName = "the web app";
 controller.Encoder.ProgramName = "the web app";
+if (args.Contains("--no-local-encode") ||
+    string.Equals(Env("DVR_ALLOW_LOCAL_ENCODE"), "false", StringComparison.OrdinalIgnoreCase))
+{
+    controller.Encoder.AllowLocalEncode = false;
+}
 builder.Services.AddSingleton(controller);
 // Keep the keys that protect forms in the data folder, so a restart (or a new container) doesn't break open pages
 builder.Services.AddDataProtection()
@@ -71,7 +76,14 @@ if (token != null)
             ctx.Response.Redirect(ctx.Request.Path);
             return;
         }
-        if (ctx.Request.Cookies[cookie] != token)
+        string? headerToken = ctx.Request.Headers["X-Dvr-Token"].FirstOrDefault()?.Trim();
+        if (string.IsNullOrEmpty(headerToken) && ctx.Request.Headers.TryGetValue("Authorization", out var authVal))
+        {
+            var s = authVal.ToString();
+            if (s.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+                headerToken = s["Bearer ".Length..].Trim();
+        }
+        if (ctx.Request.Cookies[cookie] != token && !string.Equals(headerToken, token, StringComparison.Ordinal))
         {
             ctx.Response.StatusCode = 401;
             ctx.Response.ContentType = "text/plain";
@@ -144,14 +156,83 @@ app.MapGet("/output/{name}", (string name) =>
     return File.Exists(path) ? Results.File(path, "text/plain; charset=utf-8", name) : Results.NotFound();
 });
 
+// Internal-network-only guard for worker coordination endpoints (no public internet exposure)
+static bool IsInternalRequest(HttpContext ctx)
+{
+    var ip = ctx.Connection.RemoteIpAddress;
+    if (ip == null) return true;
+    if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+    return IPAddress.IsLoopback(ip) || UdpBeaconBroadcaster.IsPrivateIPv4(ip);
+}
+
+var workersApi = app.MapGroup("/api/workers");
+workersApi.AddEndpointFilter(async (efc, next) =>
+{
+    if (!IsInternalRequest(efc.HttpContext))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    return await next(efc);
+});
+
+workersApi.MapGet("", () => Results.Ok(controller.Encoder.Current.Workers));
+workersApi.MapPost("/register", (WorkerRegistrationRequest req) =>
+    Results.Ok(controller.Encoder.RegisterWorker(req)));
+workersApi.MapPost("/{workerId}/claim", (string workerId) =>
+{
+    var job = controller.Encoder.ClaimNextForWorker(workerId);
+    return job == null ? Results.NoContent() : Results.Ok(job);
+});
+workersApi.MapPost("/{workerId}/heartbeat", (string workerId, WorkerHeartbeatRequest req) =>
+    controller.Encoder.UpdateWorkerHeartbeat(workerId, req) ? Results.Ok() : Results.NotFound());
+workersApi.MapPost("/{workerId}/complete", (string workerId, WorkerCompleteRequest req) =>
+    controller.Encoder.CompleteWorkerJob(workerId, req) ? Results.Ok() : Results.NotFound());
+workersApi.MapPost("/{workerId}/checkshot/{jobId}", async (string workerId, string jobId, HttpRequest req) =>
+{
+    if (string.IsNullOrWhiteSpace(jobId) || jobId.Contains("..")) return Results.BadRequest();
+    Directory.CreateDirectory(controller.Encoder.ChecksFolder);
+    string shotPath = EncodeChecker.ShotPath(controller.Encoder.ChecksFolder, jobId, 1);
+    await using var fs = File.Create(shotPath);
+    await req.Body.CopyToAsync(fs);
+    return Results.Ok();
+});
+
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
+
+int? beaconPort = null;
+string? beaconEnv = Arg("--beacon-port") ?? Env("DVR_BEACON_PORT");
+if (!string.Equals(beaconEnv, "off", StringComparison.OrdinalIgnoreCase))
+{
+    beaconPort = int.TryParse(beaconEnv, out var bp) ? bp : UdpBeaconBroadcaster.DefaultPort;
+    if (beaconPort <= 0) beaconPort = null;
+}
+
+UdpBeaconBroadcaster? beacon = null;
+if (beaconPort is int port)
+{
+    string? publicUrl = Arg("--public-url") ?? Env("DVR_PUBLIC_URL") ?? UdpBeaconBroadcaster.ResolveLanUrl(urls, null);
+    if (!string.IsNullOrWhiteSpace(publicUrl))
+    {
+        beacon = new UdpBeaconBroadcaster(port, () => new UdpBeaconPayload(
+            "DuplicateVideoRemover",
+            publicUrl,
+            Dns.GetHostName(),
+            typeof(AppController).Assembly.GetName().Version?.ToString(3) ?? "1.0.0",
+            controller.Encoder.Current.Workers.Count(w => w.IsOnline),
+            token != null));
+    }
+}
+
+using var leaseReaper = new Timer(_ => controller.Encoder.ReapExpiredLeases(), null, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15));
 
 string address = urls.Split(';')[0].Replace("0.0.0.0", Dns.GetHostName()).Replace("[::]", Dns.GetHostName());
 string openUrl = token == null ? address : $"{address}/?token={token}";
 // A server has nobody to press "Start" after a restart: the saved encode queue carries on by itself
 app.Lifetime.ApplicationStarted.Register(controller.Encoder.Start);
 // Stops FFmpeg and deletes its partial file; the rest of the queue is kept for the next start
-app.Lifetime.ApplicationStopping.Register(controller.Encoder.Shutdown);
+app.Lifetime.ApplicationStopping.Register(() =>
+{
+    beacon?.Dispose();
+    controller.Encoder.Shutdown();
+});
 app.Lifetime.ApplicationStarted.Register(() =>
 {
     Console.WriteLine();

@@ -19,7 +19,8 @@ namespace deepduplicates
         string Summary, string OutputPath, EncodeItemStatus Status, string Message,
         long OutputBytes, double Fraction, double Fps, double Speed,
         DateTime QueuedUtc, DateTime? StartedUtc, DateTime? FinishedUtc,
-        string Check = "", bool CheckOk = false, bool HasCheckShots = false, bool OriginalDeleted = false, bool NewDeleted = false)
+        string Check = "", bool CheckOk = false, bool HasCheckShots = false, bool OriginalDeleted = false, bool NewDeleted = false,
+        string? WorkerId = null, string? WorkerName = null, bool IsExternal = false)
     {
         public string FileName => System.IO.Path.GetFileName(Path);
         public string Folder => System.IO.Path.GetDirectoryName(Path) ?? "";
@@ -53,10 +54,25 @@ namespace deepduplicates
                 : null;
     }
 
+    /// <summary>Status of an external encode worker connected to the coordinator.</summary>
+    public sealed record WorkerStatusInfo(
+        string WorkerId,
+        string Name,
+        string Os,
+        int Concurrency,
+        int BusySlots,
+        IReadOnlyList<string> Encoders,
+        DateTime LastSeenUtc,
+        bool IsOnline);
+
     /// <summary>A snapshot of the encode queue and the run in progress, reported to the interfaces.</summary>
     public sealed record EncodeProgress
     {
         public IReadOnlyList<EncodeItemInfo> Items { get; init; } = Array.Empty<EncodeItemInfo>();
+
+        public IReadOnlyList<WorkerStatusInfo> Workers { get; init; } = Array.Empty<WorkerStatusInfo>();
+
+        public bool AllowLocalEncode { get; init; } = true;
 
         /// <summary>True while the encoder is working through the queue.</summary>
         public bool Running { get; init; }
@@ -80,6 +96,7 @@ namespace deepduplicates
         public double Fraction { get; init; }
 
         public EncodeItemInfo? Current => Items.FirstOrDefault(i => i.Status == EncodeItemStatus.Running);
+        public IReadOnlyList<EncodeItemInfo> RunningItems => Items.Where(i => i.Status == EncodeItemStatus.Running).ToList();
         public int QueuedCount => Items.Count(i => i.Status == EncodeItemStatus.Queued);
         public int DoneCount => Items.Count(i => i.Status == EncodeItemStatus.Done);
         public int FailedCount => Items.Count(i => i.Status == EncodeItemStatus.Failed);

@@ -1188,3 +1188,62 @@ public class FinishedSortTests
         Assert.Equal(new[] { "c", "b", "a", "d", "f" }, FinishedSort.Order(items, FinishedSortColumn.Saved, false).Select(i => i.Id));
     }
 }
+
+public class ExternalWorkerTests
+{
+    private static EncodeEngine CreateEngine(string dir)
+    {
+        var eng = new EncodeEngine(Path.Combine(dir, "encodequeue.json"), () => Task.FromResult("ffmpeg"));
+        eng.AllowLocalEncode = false;
+        return eng;
+    }
+
+    [Fact]
+    public void WorkerCanClaimMultipleParallelJobs_AndReportExternalProgress()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "dvr-worker-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var eng = CreateEngine(dir);
+            var settings = EncodeSettings.CreateDefault();
+            eng.Enqueue(new[]
+            {
+                new EncodeCandidate { Id = 1, Path = "/videos/a.mkv", SizeBytes = 1_000_000, DurationSeconds = 120 },
+                new EncodeCandidate { Id = 2, Path = "/videos/b.mkv", SizeBytes = 2_000_000, DurationSeconds = 240 },
+                new EncodeCandidate { Id = 3, Path = "/videos/c.mkv", SizeBytes = 3_000_000, DurationSeconds = 360 },
+            }, settings);
+            eng.Start(); // AllowLocalEncode=false -> unhalts queue without starting local runner
+
+            eng.RegisterWorker(new WorkerRegistrationRequest("pc-1", "gaming-pc", "Win32NT", 2, new[] { "hevc_nvenc" }));
+
+            var j1 = eng.ClaimNextForWorker("pc-1");
+            var j2 = eng.ClaimNextForWorker("pc-1");
+            var j3 = eng.ClaimNextForWorker("pc-1"); // concurrency=2 -> 3rd claim returns null
+
+            Assert.NotNull(j1);
+            Assert.NotNull(j2);
+            Assert.Null(j3);
+
+            Assert.True(eng.UpdateWorkerHeartbeat("pc-1", new WorkerHeartbeatRequest(j1!.JobId, 0.5, 95.0, 3.2, 400_000)));
+            var snap = eng.Current;
+            Assert.Equal(2, snap.RunningItems.Count);
+            Assert.All(snap.RunningItems, item =>
+            {
+                Assert.True(item.IsExternal);
+                Assert.Equal("gaming-pc", item.WorkerName);
+            });
+            Assert.Single(snap.Workers);
+            Assert.Equal(2, snap.Workers[0].BusySlots);
+
+            Assert.True(eng.CompleteWorkerJob("pc-1", new WorkerCompleteRequest(j1.JobId, EncodeItemStatus.Done, j1.OutputPath, 500_000, "", "OK", true, false)));
+            var jNext = eng.ClaimNextForWorker("pc-1");
+            Assert.NotNull(jNext);
+            Assert.Equal(3, jNext!.VideoId);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+}
