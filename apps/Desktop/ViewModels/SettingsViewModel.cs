@@ -47,6 +47,12 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool dirty;
     [ObservableProperty] private string savedMessage = "";
 
+    // Database clean-up confirmation and result
+    [ObservableProperty] private bool confirmCleanVisible;
+    [ObservableProperty] private bool cleaning;
+    [ObservableProperty] private string cleanResult = "";
+    [ObservableProperty] private bool cleanError;
+
     // False positives: a line in the settings and a sub page with the marked pairs
     [ObservableProperty] private string falsePositivesText = "";
     [ObservableProperty] private bool falsePositivesVisible;
@@ -238,6 +244,53 @@ public partial class SettingsViewModel : ObservableObject
     [RelayCommand] private void RemoveMapping(MappingItem item) { item.Cancel(); Mappings.Remove(item); Edited(); }
     [RelayCommand] private void AddSwitch() { Switches.Add(new SwitchItem("x265", "x264", 15, Edited)); Edited(); }
     [RelayCommand] private void RemoveSwitch(SwitchItem item) { Switches.Remove(item); Edited(); }
+
+    [RelayCommand]
+    private void AskClean()
+    {
+        CleanResult = "";
+        CleanError = false;
+        ConfirmCleanVisible = true;
+    }
+
+    [RelayCommand]
+    private void CancelClean()
+    {
+        if (!Cleaning) ConfirmCleanVisible = false;
+    }
+
+    [RelayCommand]
+    private async Task ConfirmClean()
+    {
+        Cleaning = true;
+        Save();
+        try
+        {
+            var (removed, error) = await Task.Run(app.CleanupDatabaseAsync);
+            if (error != null)
+            {
+                CleanError = true;
+                CleanResult = error;
+            }
+            else
+            {
+                CleanError = false;
+                CleanResult = removed == 0
+                    ? "Clean-up finished: no missing entries found."
+                    : $"Clean-up finished: removed {Fmt.Plural(removed, "missing entry", "missing entries")} and their screenshots.";
+            }
+        }
+        catch (Exception ex)
+        {
+            CleanError = true;
+            CleanResult = $"Clean-up failed: {ex.Message}";
+        }
+        finally
+        {
+            Cleaning = false;
+            ConfirmCleanVisible = false;
+        }
+    }
 }
 
 /// <summary>An editable list of paths with an "add" box.</summary>

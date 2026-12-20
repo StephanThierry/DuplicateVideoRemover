@@ -462,6 +462,28 @@ namespace deepduplicates
             }
         }
 
+        /// <summary>
+        /// Removes database entries and cached screenshots for videos no longer found in the configured folders,
+        /// and clears any pending remove marks. Not while a scan is running.
+        /// </summary>
+        public async System.Threading.Tasks.Task<(int Removed, string Error)> CleanupDatabaseAsync()
+        {
+            ScanLock scanLock;
+            try { scanLock = ScanLock.Acquire("cleaning the database"); }
+            catch (ScanAlreadyRunningException e) { return (0, e.Message); }
+            using (scanLock)
+            {
+                using var db = new VideoInfoContext();
+                var fh = CreateFileHandler();
+                var handler = new CleanupHandler(db, fh);
+                int removed = await handler.runCleanup();
+                InvalidateCache();
+                ReanalyzeFromDatabase();
+                DataChanged?.Invoke();
+                return (removed, null);
+            }
+        }
+
         /// <summary>When the last scan of this scope ran, if any.</summary>
         public RunRecord LastRun() => RunHistory.LastRun(Settings);
 

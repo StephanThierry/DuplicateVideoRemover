@@ -15,7 +15,7 @@ namespace deepduplicates
             this.fh = fh;
         }
 
-        public async Task runCleanup(){
+        public async Task<int> runCleanup(){
             int counter = 0;
 
             Console.WriteLine("Resolving all files first...");
@@ -45,6 +45,7 @@ namespace deepduplicates
             }
             await db.SaveChangesAsync();
             Console.WriteLine("Removed number of entries: " + removedEntries);
+            return removedEntries;
         }
     }
 }

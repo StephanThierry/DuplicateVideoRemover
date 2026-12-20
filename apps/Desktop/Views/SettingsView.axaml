@@ -14,6 +14,8 @@
     <Style Selector="Border.mapcheck.warning TextBlock"><Setter Property="Foreground" Value="{DynamicResource Warn}"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
     <Style Selector="Border.mapcheck.error"><Setter Property="Background" Value="{DynamicResource GreaseWash}"/></Style>
     <Style Selector="Border.mapcheck.error TextBlock"><Setter Property="Foreground" Value="{DynamicResource Grease}"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
+    <Style Selector="TextBlock.cleanresult"><Setter Property="Foreground" Value="{DynamicResource Keep}"/></Style>
+    <Style Selector="TextBlock.cleanresult.error"><Setter Property="Foreground" Value="{DynamicResource Grease}"/></Style>
 
     <!-- Section header: a coloured icon tile, title and one-line summary. Each section has its own colour so it is
          easy to recognise while scrolling; the same tile is used in the "On this page" list. -->
@@ -360,6 +362,33 @@
               </Border>
             </StackPanel>
           </Border>
+
+          <Border Classes="panel" x:Name="SecCleanup">
+            <StackPanel>
+              <DockPanel Classes="sechead">
+                <Border Classes="tile red"><PathIcon Data="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></Border>
+                <StackPanel Spacing="2" VerticalAlignment="Center">
+                  <TextBlock Classes="h2" Text="Clean up database"/>
+                  <TextBlock Classes="muted small" TextWrapping="Wrap" Text="Remove missing videos and their cached screenshots from the database."/>
+                </StackPanel>
+              </DockPanel>
+              <Border Classes="secbody">
+                <StackPanel Spacing="12">
+                  <Border Background="{DynamicResource GreaseWash}" BorderBrush="{DynamicResource GreaseStrong}" BorderThickness="1" CornerRadius="8" Padding="14,12">
+                    <StackPanel Spacing="6">
+                      <TextBlock Text="WARNING" Foreground="{DynamicResource Grease}" FontWeight="Bold" FontSize="12" LetterSpacing="0.8"/>
+                      <TextBlock TextWrapping="Wrap" Text="Clean-up checks every entry in the database against the files currently found in your configured folders. Any video that is not found (or is excluded by your current rules) will have its database entry and cached screenshots permanently deleted, and any pending remove marks will be cleared."/>
+                      <TextBlock Classes="muted small" TextWrapping="Wrap" Text="Make sure all video drives and network shares are connected before running Clean. Disconnected folders will be treated as missing and will need to be re-scanned later."/>
+                    </StackPanel>
+                  </Border>
+                  <TextBlock Text="{Binding CleanResult}" TextWrapping="Wrap" FontWeight="SemiBold"
+                             IsVisible="{Binding CleanResult, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                             Classes="cleanresult" Classes.error="{Binding CleanError}"/>
+                  <Button Classes="danger" Content="Clean" Command="{Binding AskCleanCommand}" HorizontalAlignment="Left"/>
+                </StackPanel>
+              </Border>
+            </StackPanel>
+          </Border>
         </StackPanel>
       </StackPanel>
     </ScrollViewer>
@@ -417,6 +446,12 @@
             <StackPanel Orientation="Horizontal" Spacing="10">
               <Border Classes="tile mini green"><PathIcon Data="M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z"/></Border>
               <TextBlock Text="Short, small and preferred" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Button>
+          <Button Classes="jump" Tag="SecCleanup" Click="Jump_Click">
+            <StackPanel Orientation="Horizontal" Spacing="10">
+              <Border Classes="tile mini red"><PathIcon Data="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></Border>
+              <TextBlock Text="Clean up database" VerticalAlignment="Center"/>
             </StackPanel>
           </Button>
         </StackPanel>
@@ -493,6 +528,28 @@
           <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" Margin="0,8,0,0">
             <Button Content="Cancel" Command="{Binding CancelUpdateCommand}" IsEnabled="{Binding !Updating}"/>
             <Button Classes="primary" Content="Update paths" Command="{Binding ConfirmUpdateCommand}" IsEnabled="{Binding !Updating}"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- "Clean up database" confirmation -->
+    <Grid Grid.ColumnSpan="2" Margin="-12,-16,-12,-12" Background="#80000000" IsVisible="{Binding ConfirmCleanVisible}">
+      <Border Classes="panel" Width="560" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="24">
+        <StackPanel Spacing="12">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <TextBlock Classes="h2" Text="Clean up database?" TextWrapping="Wrap"/>
+            <Button Grid.Column="1" Classes="close" Command="{Binding CancelCleanCommand}" ToolTip.Tip="Cancel" IsEnabled="{Binding !Cleaning}"><Path Data="M0,0 L10,10 M10,0 L0,10" Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.6" StrokeLineCap="Round" Width="10" Height="10"/></Button>
+          </Grid>
+          <TextBlock Classes="muted" TextWrapping="Wrap"
+                     Text="This will check all videos in the database against your configured folders. Database entries and cached screenshots for any missing or excluded files will be permanently deleted, and pending remove marks will be cleared.&#10;&#10;Make sure all drives and network shares are connected before continuing."/>
+          <StackPanel Spacing="6" IsVisible="{Binding Cleaning}">
+            <TextBlock Text="Cleaning database and screenshots..."/>
+            <ProgressBar IsIndeterminate="True"/>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" Margin="0,8,0,0">
+            <Button Content="Cancel" Command="{Binding CancelCleanCommand}" IsEnabled="{Binding !Cleaning}"/>
+            <Button Classes="danger" Content="Clean" Command="{Binding ConfirmCleanCommand}" IsEnabled="{Binding !Cleaning}"/>
           </StackPanel>
         </StackPanel>
       </Border>
