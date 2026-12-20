@@ -1,21 +1,29 @@
 services:
-  duplicate-video-remover:
+  duplicate-video-remover-worker:
     build:
       context: ../..
       dockerfile: Dockerfile
-    container_name: duplicate-video-remover
+    container_name: duplicate-video-remover-worker
     restart: unless-stopped
-    ports:
-      - "8098:8080"
-      - "8097:8097/udp"
+    entrypoint: ["dotnet", "/app/worker/DuplicateVideoRemover.Worker.dll"]
     environment:
       - TZ=Europe/Copenhagen
-      - DVR_URLS=http://0.0.0.0:8080
-      - DVR_PUBLIC_URL=http://192.168.15.221:8098
-      - DVR_BEACON_PORT=8097
-      - DVR_ALLOW_LOCAL_ENCODE=false
+      - DVR_DATA=/data
+      - DVR_SERVER=${DVR_SERVER:-http://nas.protek.dk:8095}
+      - DVR_TOKEN=${DVR_TOKEN:-ea327bcfc59586f469fce223}
+      - DVR_WORKER_NAME=${DVR_WORKER_NAME:-llm-server}
+      - DVR_CONCURRENCY=${DVR_CONCURRENCY:-2}
     volumes:
-      - dvr-data:/data
+      - dvr-worker-data:/data
+      # Mount your NAS video share on the host (e.g. /mnt/nas-video) and uncomment below:
+      # - /mnt/nas-video:/videos/video
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
 
 volumes:
-  dvr-data:
+  dvr-worker-data:

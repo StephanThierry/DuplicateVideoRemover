@@ -21,7 +21,8 @@ ARG TARGETARCH
 WORKDIR /src
 COPY . .
 RUN dotnet publish apps/Web -c Release -a $TARGETARCH --self-contained false -o /out/web \
- && dotnet publish apps/Cli -c Release -a $TARGETARCH --self-contained false -o /out/cli
+ && dotnet publish apps/Cli -c Release -a $TARGETARCH --self-contained false -o /out/cli \
+ && dotnet publish apps/Worker -c Release -a $TARGETARCH --self-contained false -o /out/worker
 
 # ---- Run ----
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
@@ -32,6 +33,7 @@ RUN apt-get update \
 
 COPY --from=build /out/web /app/web
 COPY --from=build /out/cli /app/cli
+COPY --from=build /out/worker /app/worker
 RUN printf '#!/bin/sh\nexec dotnet /app/cli/duplicatevideoremover.dll "$@"\n' > /usr/local/bin/dvr-cli \
  && chmod +x /usr/local/bin/dvr-cli \
  && mkdir -p /data /videos \

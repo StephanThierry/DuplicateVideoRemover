@@ -237,8 +237,15 @@ static bool IsInternalHost(string host)
     if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)) return true;
     if (IPAddress.TryParse(host, out var ip))
         return IPAddress.IsLoopback(ip) || UdpBeaconBroadcaster.IsPrivateIPv4(ip);
-    // Allow .local / single-label LAN hostnames (e.g., "nas", "synology.local")
-    return !host.Contains('.') || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".lan", StringComparison.OrdinalIgnoreCase);
+    try
+    {
+        var addrs = Dns.GetHostAddresses(host);
+        return addrs.Length > 0 && addrs.All(a => IPAddress.IsLoopback(a) || UdpBeaconBroadcaster.IsPrivateIPv4(a));
+    }
+    catch
+    {
+        return !host.Contains('.') || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".lan", StringComparison.OrdinalIgnoreCase);
+    }
 }
 
 static List<string> DetectEncoders(string ffmpeg)
