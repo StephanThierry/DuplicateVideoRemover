@@ -79,7 +79,7 @@ public static class SmbFileTransport
         return new SmbLocation(cfg.Host!, cfg.Share!, rel);
     }
 
-    public static void Download(SmbLocation loc, SmbConfig cfg, string localPath, CancellationToken ct = default)
+    public static void Download(SmbLocation loc, SmbConfig cfg, string localPath, CancellationToken ct = default, Action<long, long>? onProgress = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
         WithShare(loc.Host, loc.Share, cfg, (client, store) =>
@@ -100,6 +100,13 @@ public static class SmbFileTransport
 
             try
             {
+                long totalBytes = 0;
+                if (store.GetFileInformation(out FileInformation fileInfo, handle, FileInformationClass.FileStandardInformation) == NTStatus.STATUS_SUCCESS
+                    && fileInfo is FileStandardInformation stdInfo)
+                {
+                    totalBytes = stdInfo.EndOfFile;
+                }
+
                 int chunkSize = Math.Min(1024 * 1024, Math.Max(4096, (int)client.MaxReadSize));
                 long offset = 0;
                 using var fs = File.Create(localPath);
@@ -113,6 +120,7 @@ public static class SmbFileTransport
                         throw new IOException($"SMB read failed at offset {offset} for '{loc.RelativePath}': {status}");
                     fs.Write(data, 0, data.Length);
                     offset += data.Length;
+                    onProgress?.Invoke(offset, totalBytes);
                 }
             }
             finally
@@ -122,7 +130,7 @@ public static class SmbFileTransport
         });
     }
 
-    public static void Upload(SmbLocation loc, SmbConfig cfg, string localPath, CancellationToken ct = default)
+    public static void Upload(SmbLocation loc, SmbConfig cfg, string localPath, CancellationToken ct = default, Action<long, long>? onProgress = null)
     {
         WithShare(loc.Host, loc.Share, cfg, (client, store) =>
         {
@@ -149,6 +157,7 @@ public static class SmbFileTransport
                 byte[] buffer = new byte[chunkSize];
                 long offset = 0;
                 using var fs = File.OpenRead(localPath);
+                long totalBytes = fs.Length;
                 int read;
                 while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
                 {
@@ -158,6 +167,7 @@ public static class SmbFileTransport
                     if (status != NTStatus.STATUS_SUCCESS || written != read)
                         throw new IOException($"SMB write failed at offset {offset} for '{tempRel}': {status}");
                     offset += written;
+                    onProgress?.Invoke(offset, totalBytes);
                 }
 
                 status = store.SetFileInformation(handle, new FileRenameInformationType2

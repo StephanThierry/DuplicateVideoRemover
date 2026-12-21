@@ -147,8 +147,8 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
             try
             {
                 Console.WriteLine($"[slot {slot}] SMB download \\\\{smbSrc.Host}\\{smbSrc.Share}\\{smbSrc.RelativePath}");
-                await RunWithHeartbeatAsync(job.JobId, 0, "Downloading via SMB...",
-                    () => Task.Run(() => SmbFileTransport.Download(smbSrc, smbConfig, localSrc, ct), ct), ct);
+                await RunWithHeartbeatAsync(job.JobId, "Pre-loading from share...",
+                    report => Task.Run(() => SmbFileTransport.Download(smbSrc, smbConfig, localSrc, ct, report), ct), ct);
             }
             catch (Exception ex)
             {
@@ -161,6 +161,12 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
 
         string partPath = EncodePlanner.PartPath(localDst);
         Console.WriteLine($"[slot {slot}] Encoding {Path.GetFileName(localSrc)} -> {localDst}");
+        try
+        {
+            await http.PostAsJsonAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/heartbeat",
+                new WorkerHeartbeatRequest(job.JobId, 0, 0, 0, 0, "Encoding..."), ct);
+        }
+        catch { }
 
         Directory.CreateDirectory(Path.GetDirectoryName(localDst)!);
         var argsList = EncodePlanner.Arguments(localSrc, job.Settings, partPath);
@@ -258,8 +264,8 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
             try
             {
                 Console.WriteLine($"[slot {slot}] SMB upload \\\\{smbDst.Host}\\{smbDst.Share}\\{smbDst.RelativePath}");
-                await RunWithHeartbeatAsync(job.JobId, 0.999, "Uploading via SMB...",
-                    () => Task.Run(() => SmbFileTransport.Upload(smbDst, smbConfig, localDst, ct), ct), ct);
+                await RunWithHeartbeatAsync(job.JobId, "Uploading to share...",
+                    report => Task.Run(() => SmbFileTransport.Upload(smbDst, smbConfig, localDst, ct, report), ct), ct);
             }
             catch (Exception ex)
             {
@@ -280,8 +286,16 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
     }
 }
 
-async Task RunWithHeartbeatAsync(string jobId, double fraction, string logLine, Func<Task> action, CancellationToken ct)
+async Task RunWithHeartbeatAsync(string jobId, string logLine, Func<Action<long, long>, Task> action, CancellationToken ct)
 {
+    long bytesDone = 0;
+    long totalBytes = 0;
+    void Report(long done, long total)
+    {
+        Interlocked.Exchange(ref bytesDone, done);
+        if (total > 0) Interlocked.Exchange(ref totalBytes, total);
+    }
+
     using var hbCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
     var hbTask = Task.Run(async () =>
     {
@@ -290,18 +304,21 @@ async Task RunWithHeartbeatAsync(string jobId, double fraction, string logLine, 
         {
             try
             {
+                long done = Interlocked.Read(ref bytesDone);
+                long total = Interlocked.Read(ref totalBytes);
+                double frac = total > 0 ? Math.Clamp((double)done / total, 0, 0.999) : 0;
                 await http.PostAsJsonAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/heartbeat",
-                    new WorkerHeartbeatRequest(jobId, fraction, 0, 0, 0, first ? logLine : null), hbCts.Token);
+                    new WorkerHeartbeatRequest(jobId, frac, 0, 0, done, first ? logLine : null), hbCts.Token);
                 first = false;
             }
             catch { }
-            try { await Task.Delay(TimeSpan.FromSeconds(15), hbCts.Token); }
+            try { await Task.Delay(TimeSpan.FromSeconds(3), hbCts.Token); }
             catch (OperationCanceledException) { break; }
         }
     });
     try
     {
-        await action();
+        await action(Report);
     }
     finally
     {

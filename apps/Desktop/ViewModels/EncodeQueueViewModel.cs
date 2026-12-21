@@ -255,12 +255,16 @@ public partial class EncodeQueueViewModel : ObservableObject
     {
         var items = p.Items;
         lastItems = items;
+        var workerPhases = ExtractWorkerPhases(lastRemote?.Log);
         var present = new HashSet<string>();
         foreach (var i in items)
         {
             present.Add(i.Id);
             if (!rows.TryGetValue(i.Id, out var row)) rows[i.Id] = row = new EncodeQueueRow(i, this);
-            row.Update(i);
+            string? phase = i.IsExternal && i.Status == EncodeItemStatus.Running && i.Fps == 0 && i.Speed == 0
+                && !string.IsNullOrEmpty(i.WorkerName)
+                && workerPhases.TryGetValue(i.WorkerName, out var ph) ? ph : null;
+            row.Update(i, phase);
         }
         foreach (var gone in rows.Keys.Where(k => !present.Contains(k)).ToList()) rows.Remove(gone);
 
@@ -274,8 +278,8 @@ public partial class EncodeQueueViewModel : ObservableObject
         SyncEndpoints(workers);
 
         IsRunning = p.Running;
-        CanStart = !p.Running && p.QueuedCount > 0;
         HasWaiting = p.QueuedCount > 0;
+        UpdateCanStart();
         HasFinished = p.FinishedCount > 0;
         HasDeleted = items.Any(i => i.IsFinished && (i.OriginalDeleted || i.NewDeleted));
         IsEmpty = items.Count == 0;
@@ -295,6 +299,27 @@ public partial class EncodeQueueViewModel : ObservableObject
 
         string key = p.Log.Count + "|" + (p.Log.Count > 0 ? p.Log[^1] : "");
         if (key != logKey) { logKey = key; Log = string.Join("\n", p.Log); }
+    }
+
+    private static Dictionary<string, string> ExtractWorkerPhases(IReadOnlyList<string>? log)
+    {
+        var phases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (log == null) return phases;
+        foreach (var line in log)
+        {
+            int start = line.IndexOf('[');
+            int end = start >= 0 ? line.IndexOf(']', start + 1) : -1;
+            if (start < 0 || end <= start) continue;
+            string worker = line[(start + 1)..end].Trim();
+            string msg = line[(end + 1)..].Trim();
+            if (msg.Contains("Pre-loading", StringComparison.OrdinalIgnoreCase) || msg.Contains("Downloading via SMB", StringComparison.OrdinalIgnoreCase))
+                phases[worker] = "Pre-loading from share";
+            else if (msg.Contains("Uploading", StringComparison.OrdinalIgnoreCase))
+                phases[worker] = "Uploading to share";
+            else if (msg.Contains("Encoding", StringComparison.OrdinalIgnoreCase))
+                phases.Remove(worker);
+        }
+        return phases;
     }
 
     // Brings a list in line with the wanted rows, touching only what differs (no reset, so scrolling stays put)
@@ -385,6 +410,17 @@ public partial class EncodeQueueViewModel : ObservableObject
         int online = WorkerEndpoints.Count(w => w.IsOnline);
         int selected = WorkerEndpoints.Count(w => w.IsSelected);
         WorkersSummary = $"Workers ({online} online, {selected} selected):";
+        UpdateCanStart();
+    }
+
+    private void UpdateCanStart()
+    {
+        bool localCanStart = WorkerEndpoints.Any(w => w.IsLocal && w.IsSelected)
+            && !engine.Current.Running && engine.Current.QueuedCount > 0;
+        bool externalCanStart = coordinator != null
+            && WorkerEndpoints.Any(w => !w.IsLocal && w.IsSelected && w.IsOnline && w.BusySlots < w.Concurrency)
+            && (engine.Current.QueuedCount > 0 || (lastRemote?.QueuedCount ?? 0) > 0);
+        CanStart = (!IsRunning && HasWaiting) || localCanStart || externalCanStart;
     }
 
     [RelayCommand]
@@ -671,12 +707,16 @@ public partial class EncodeQueueRow : ObservableObject
         Size = Fmt.Size(i.SizeBytes); Length = Fmt.Duration(i.DurationSeconds); Summary = i.Summary;
     }
 
-    public void Update(EncodeItemInfo i)
+    public void Update(EncodeItemInfo i, string? externalPhase = null)
     {
         StatusText = EncodeText.Status(i);
         IsExternal = i.IsExternal;
         WorkerBadge = i.IsExternal ? $"External · {i.WorkerName ?? i.WorkerId}" : "";
-        Detail = i.Status == EncodeItemStatus.Running ? EncodeText.CurrentDetail(i) : "";
+        Detail = i.Status == EncodeItemStatus.Running
+            ? (externalPhase != null
+                ? $"{externalPhase} - {EncodeText.CurrentDetail(i)}"
+                : EncodeText.CurrentDetail(i))
+            : "";
         Percent = i.Fraction * 100;
         IsRunning = i.Status == EncodeItemStatus.Running;
         IsDone = i.Status is EncodeItemStatus.Done or EncodeItemStatus.AlreadyEncoded;
@@ -710,7 +750,12 @@ public partial class EncodeQueueRow : ObservableObject
             EncodeItemStatus.Incomplete => "Incomplete",
             EncodeItemStatus.Failed => "Failed",
             EncodeItemStatus.Skipped => "Skipped",
-            EncodeItemStatus.Running => "Encoding",
+            EncodeItemStatus.Running => externalPhase switch
+            {
+                "Pre-loading from share" => "Pre-loading",
+                "Uploading to share" => "Uploading",
+                _ => "Encoding",
+            },
             _ => "Waiting",
         };
         LoadNewShots(i);
