@@ -77,6 +77,10 @@
                             <span class="worker-chip @(w.IsOnline ? "online" : "offline")" title="@w.Os · @string.Join(", ", w.Encoders)">
                                 <span class="dot"></span>
                                 <strong>@w.Name</strong> · @w.BusySlots/@w.Concurrency threads @(w.IsOnline ? "" : "(offline)")
+                                @if (!w.NativeSmb)
+                                {
+                                    <span class="ext-badge" title="No native SMB support: pre-loads each video to temp disk before encoding and uploads the result back, rather than streaming." style="cursor:help">i</span>
+                                }
                             </span>
                         }
                     </div>

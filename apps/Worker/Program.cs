@@ -54,7 +54,8 @@ using var http = new HttpClient { BaseAddress = new Uri(serverUrl), Timeout = Ti
 if (!string.IsNullOrWhiteSpace(token))
     http.DefaultRequestHeaders.Add("X-Dvr-Token", token);
 
-var regReq = new WorkerRegistrationRequest(workerId, workerName, Environment.OSVersion.Platform.ToString(), concurrency, encoders);
+bool nativeSmb = OperatingSystem.IsWindows() || !smbConfig.HasDefaultShare;
+var regReq = new WorkerRegistrationRequest(workerId, workerName, Environment.OSVersion.Platform.ToString(), concurrency, encoders, nativeSmb);
 var regResp = await http.PostAsJsonAsync("/api/workers/register", regReq);
 if (!regResp.IsSuccessStatusCode)
 {

@@ -29,9 +29,10 @@ namespace deepduplicates
         /// <summary>Bytes saved by a finished encode (can be negative when the new file is bigger).</summary>
         public long Saved => Status is EncodeItemStatus.Done or EncodeItemStatus.AlreadyEncoded ? SizeBytes - OutputBytes : 0;
 
-        /// <summary>The new file was checked (length and pictures) and is good: the original can be deleted after a look.</summary>
-        public bool CanDeleteOriginal => Status is EncodeItemStatus.Done or EncodeItemStatus.AlreadyEncoded or EncodeItemStatus.Incomplete
-            && !OriginalDeleted && (CheckOk || NewDeleted);
+        /// <summary>The new file was checked (length and pictures) and is good, or the encode failed: the original can be deleted after confirmation.</summary>
+        public bool CanDeleteOriginal => !OriginalDeleted && (
+            (Status is EncodeItemStatus.Done or EncodeItemStatus.AlreadyEncoded or EncodeItemStatus.Incomplete && (CheckOk || NewDeleted))
+            || Status == EncodeItemStatus.Failed);
         /// <summary>
         /// The new file can be deleted (to the Recycle Bin), whatever happened to the original: each copy is handled on its own,
         /// the interface says when it is the last one. The file's existence is checked when it is deleted.
@@ -64,7 +65,8 @@ namespace deepduplicates
         IReadOnlyList<string> Encoders,
         DateTime LastSeenUtc,
         bool IsOnline,
-        bool IsPaused = false);
+        bool IsPaused = false,
+        bool NativeSmb = true);
 
     /// <summary>A snapshot of the encode queue and the run in progress, reported to the interfaces.</summary>
     public sealed record EncodeProgress

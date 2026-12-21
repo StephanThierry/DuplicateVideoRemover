@@ -100,6 +100,14 @@
               <DataTemplate x:DataType="vm:WorkerEndpointOption">
                 <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,14,2" VerticalAlignment="Center">
                   <CheckBox Content="{Binding Label}" IsChecked="{Binding IsSelected}" IsEnabled="{Binding IsOnline}" VerticalAlignment="Center"/>
+                  <Border IsVisible="{Binding UsesPreload}"
+                          Width="16" Height="16" CornerRadius="8"
+                          Background="#2238bdf8" BorderBrush="#7738bdf8" BorderThickness="1"
+                          VerticalAlignment="Center" Cursor="Help"
+                          ToolTip.Tip="No native SMB support: this worker pre-loads each video to temp disk before encoding and uploads the result back, rather than streaming over the share.">
+                    <TextBlock Text="i" FontSize="10" FontWeight="Bold" Foreground="#38bdf8"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Border>
                   <Button Classes="small" Content="{Binding PauseLabel}" Command="{Binding TogglePauseCommand}"
                           IsVisible="{Binding IsExternalOnline}" Padding="6,1" FontSize="11" VerticalAlignment="Center"
                           ToolTip.Tip="Pause (finish current job, stop claiming new ones) or resume this worker"/>
@@ -371,7 +379,7 @@
                               <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="14" Height="14"/>
                             </Button>
                             <Button Classes="icon del" Command="{Binding AskDeleteOriginalCommand}" IsVisible="{Binding CanDeleteOriginal}"
-                                    ToolTip.Tip="Delete the original (to the Recycle Bin, asks first). Only possible because the new file checked out">
+                                    ToolTip.Tip="Delete the original (to the Recycle Bin, asks first)">
                               <Path Data="M6,19 C6,20.1 6.9,21 8,21 L16,21 C17.1,21 18,20.1 18,19 L18,7 L6,7 Z M19,4 L15.5,4 L14.5,3 L9.5,3 L8.5,4 L5,4 L5,6 L19,6 Z" Fill="{Binding $parent[Button].Foreground}" Width="16" Height="16" Stretch="Uniform"/>
                             </Button>
                           </StackPanel>

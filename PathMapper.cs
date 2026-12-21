@@ -125,6 +125,40 @@ namespace deepduplicates
 
         public static string ToLinux(string path) => ToLinux(ApplySynonyms(path, synonyms), mappings);
 
+        /// <summary>
+        /// True when <paramref name="path"/> can be reached over the LAN by external workers:
+        /// it resolves to a UNC path (directly or via a synonym), matches a configured path mapping,
+        /// or sits on a mapped network drive. Local-only drives (e.g. S:\) return false.
+        /// </summary>
+        public static bool IsLanAccessible(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+
+            string storage = ToStorage(path);
+            if (storage.StartsWith(@"\\") || storage.StartsWith("//"))
+                return true;
+
+            foreach (var m in mappings)
+            {
+                if (StartsWithRoot(storage, m.Windows, StringComparison.OrdinalIgnoreCase)
+                    || StartsWithRoot(path, m.Linux, StringComparison.Ordinal))
+                    return true;
+            }
+
+            if (IsWindows && IsWindowsForm(path))
+            {
+                try
+                {
+                    string root = Path.GetPathRoot(path);
+                    if (!string.IsNullOrEmpty(root) && new DriveInfo(root).DriveType == DriveType.Network)
+                        return true;
+                }
+                catch { }
+            }
+
+            return false;
+        }
+
         private static string ToLocal(string path, List<PathMapping> pairs, List<PathSynonym> syns, bool useLocalAlias)
         {
             if (string.IsNullOrEmpty(path)) return path;

@@ -82,8 +82,8 @@ namespace deepduplicates
         [System.Text.Json.Serialization.JsonIgnore] public double Fraction { get; set; }
         [System.Text.Json.Serialization.JsonIgnore] public double Fps { get; set; }
         [System.Text.Json.Serialization.JsonIgnore] public double Speed { get; set; }
-        [System.Text.Json.Serialization.JsonIgnore] public string? WorkerId { get; set; }
-        [System.Text.Json.Serialization.JsonIgnore] public string? WorkerName { get; set; }
+        public string? WorkerId { get; set; }
+        public string? WorkerName { get; set; }
         [System.Text.Json.Serialization.JsonIgnore] public DateTime? LeaseExpiresUtc { get; set; }
     }
 
@@ -846,6 +846,8 @@ namespace deepduplicates
                     {
                         // The program ended while this one ran: its partial file is useless
                         i.Status = EncodeItemStatus.Queued;
+                        i.WorkerId = null;
+                        i.WorkerName = null;
                         TryDelete(EncodePlanner.PartPath(i.OutputPath));
                     }
                     items.Add(i);

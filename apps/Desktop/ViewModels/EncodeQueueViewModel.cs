@@ -166,18 +166,19 @@ public partial class EncodeQueueViewModel : ObservableObject
                         {
                             lastRemote = remote;
                             remoteWorkers = remote.Workers;
+                            bool shouldDispatch = hybridActive || (engine.Current.Running && !engine.Current.Halted);
                             if (engine.Current.Items.Count > 0 && remote.Items.Count > 0)
                             {
                                 showingRemote = false;
                                 Apply(MergeLocalAndRemote(engine.Current, remote), remoteWorkers);
-                                if (hybridActive)
+                                if (shouldDispatch)
                                     _ = DispatchAvailableToExternalAsync(reserveForLocal: false);
                             }
                             else if (engine.Current.Items.Count > 0 || remote.Items.Count == 0)
                             {
                                 showingRemote = false;
                                 Apply(engine.Current, remoteWorkers);
-                                if (hybridActive)
+                                if (shouldDispatch)
                                     _ = DispatchAvailableToExternalAsync(reserveForLocal: false);
                             }
                             else
@@ -196,12 +197,28 @@ public partial class EncodeQueueViewModel : ObservableObject
 
     private static EncodeProgress MergeLocalAndRemote(EncodeProgress local, EncodeProgress remote)
     {
-        var seenPaths = new HashSet<string>(local.Items.Select(i => i.Path), EncodeProgress.PathComparer);
+        var byPath = new Dictionary<string, int>(EncodeProgress.PathComparer);
         var combined = local.Items.ToList();
+        for (int idx = 0; idx < combined.Count; idx++)
+            byPath[combined[idx].Path] = idx;
+
         foreach (var r in remote.Items)
         {
-            if (seenPaths.Add(r.Path))
+            if (!byPath.TryGetValue(r.Path, out int existingIdx))
+            {
+                byPath[r.Path] = combined.Count;
                 combined.Add(r);
+            }
+            else
+            {
+                var cur = combined[existingIdx];
+                if (cur.Status != EncodeItemStatus.Running
+                    && (r.Status == EncodeItemStatus.Running
+                        || (r.FinishedUtc ?? DateTime.MinValue) > (cur.FinishedUtc ?? DateTime.MinValue)))
+                {
+                    combined[existingIdx] = r;
+                }
+            }
         }
         return local with
         {
@@ -213,36 +230,50 @@ public partial class EncodeQueueViewModel : ObservableObject
 
     private async Task DispatchAvailableToExternalAsync(bool reserveForLocal)
     {
-        if (coordinator == null || !hybridActive || dispatchingExternal) return;
+        bool canDispatch = hybridActive || (engine.Current.Running && !engine.Current.Halted);
+        if (coordinator == null || !canDispatch || dispatchingExternal) return;
 
-        var selectedExternal = WorkerEndpoints.Where(w => !w.IsLocal && w.IsSelected && w.IsOnline).ToList();
+        var selectedExternal = WorkerEndpoints.Where(w => !w.IsLocal && w.IsSelected && w.IsOnline && !w.IsPaused).ToList();
         if (selectedExternal.Count == 0) return;
 
         int remoteQueued = lastRemote?.QueuedCount ?? 0;
         int freeSlots = selectedExternal.Sum(w => Math.Max(0, w.Concurrency - w.BusySlots)) - remoteQueued;
         if (freeSlots <= 0) return;
 
-        var queued = engine.Current.Items.Where(i => i.Status == EncodeItemStatus.Queued).ToList();
-        if (reserveForLocal && queued.Count > 0) queued.RemoveAt(0);
-        var batch = queued.Take(freeSlots).ToList();
+        var queued = engine.Current.Items
+            .Where(i => i.Status == EncodeItemStatus.Queued && PathMapper.IsLanAccessible(i.Path))
+            .ToList();
+        if (reserveForLocal && queued.Count > 0)
+        {
+            var firstOverall = engine.Current.Items.FirstOrDefault(i => i.Status == EncodeItemStatus.Queued);
+            if (firstOverall != null && string.Equals(firstOverall.Id, queued[0].Id, StringComparison.Ordinal))
+                queued.RemoveAt(0);
+        }
+        var batch = new List<EncodeItemInfo>();
+        foreach (var item in queued.Take(freeSlots))
+        {
+            if (engine.Remove(item.Id))
+                batch.Add(item);
+        }
         if (batch.Count == 0) return;
 
+        hybridActive = true;
         dispatchingExternal = true;
+        var cands = batch.Select(i => new EncodeCandidate
+        {
+            Id = i.VideoId,
+            Path = i.Path,
+            SizeBytes = i.SizeBytes,
+            DurationSeconds = i.DurationSeconds
+        }).ToList();
+        var settings = app.Settings.EncodeOrDefault();
         try
         {
-            var cands = batch.Select(i => new EncodeCandidate
-            {
-                Id = i.VideoId,
-                Path = i.Path,
-                SizeBytes = i.SizeBytes,
-                DurationSeconds = i.DurationSeconds
-            }).ToList();
-            await coordinator.EnqueueAsync(cands, app.Settings.EncodeOrDefault(), start: true);
-            foreach (var item in batch)
-                engine.Remove(item.Id);
+            await coordinator.EnqueueAsync(cands, settings, start: true);
         }
         catch (Exception ex)
         {
+            engine.Enqueue(cands, settings);
             Dispatcher.UIThread.Post(() => Report(new($"Could not send job to external worker: {ex.Message}", "")));
         }
         finally
@@ -256,6 +287,8 @@ public partial class EncodeQueueViewModel : ObservableObject
         var items = p.Items;
         lastItems = items;
         var workerPhases = ExtractWorkerPhases(lastRemote?.Log);
+        var remoteIds = new HashSet<string>(lastRemote?.Items.Select(r => r.Id) ?? Enumerable.Empty<string>());
+        string remoteHost = coordinator != null && Uri.TryCreate(coordinator.BaseUrl, UriKind.Absolute, out var cu) ? cu.Host : "Server";
         var present = new HashSet<string>();
         foreach (var i in items)
         {
@@ -264,7 +297,8 @@ public partial class EncodeQueueViewModel : ObservableObject
             string? phase = i.IsExternal && i.Status == EncodeItemStatus.Running && i.Fps == 0 && i.Speed == 0
                 && !string.IsNullOrEmpty(i.WorkerName)
                 && workerPhases.TryGetValue(i.WorkerName, out var ph) ? ph : null;
-            row.Update(i, phase);
+            string? hostOverride = !i.IsExternal && remoteIds.Contains(i.Id) && !engine.Current.Items.Any(l => l.Id == i.Id) ? remoteHost : null;
+            row.Update(i, phase, hostOverride);
         }
         foreach (var gone in rows.Keys.Where(k => !present.Contains(k)).ToList()) rows.Remove(gone);
 
@@ -362,11 +396,11 @@ public partial class EncodeQueueViewModel : ObservableObject
 
     private void SyncEndpoints(IReadOnlyList<WorkerStatusInfo> externalWorkers)
     {
-        var wanted = new List<(string Id, string Name, bool IsLocal, bool IsOnline, int Busy, int Concurrency)>();
+        var wanted = new List<(string Id, string Name, bool IsLocal, bool IsOnline, int Busy, int Concurrency, bool NativeSmb)>();
         int localBusy = engine.Current.Current != null ? 1 : 0;
-        wanted.Add((LocalEndpointId, $"This PC ({Environment.MachineName})", true, true, localBusy, 1));
+        wanted.Add((LocalEndpointId, $"This PC ({Environment.MachineName})", true, true, localBusy, 1, true));
         foreach (var w in externalWorkers.OrderBy(w => w.Name, StringComparer.OrdinalIgnoreCase))
-            wanted.Add((w.WorkerId, w.Name, false, w.IsOnline, w.BusySlots, w.Concurrency));
+            wanted.Add((w.WorkerId, w.Name, false, w.IsOnline, w.BusySlots, w.Concurrency, w.NativeSmb));
 
         var pausedById = externalWorkers.ToDictionary(w => w.WorkerId, w => w.IsPaused, StringComparer.OrdinalIgnoreCase);
 
@@ -386,12 +420,12 @@ public partial class EncodeQueueViewModel : ObservableObject
             {
                 bool isSelected = selectedEndpoints.TryGetValue(spec.Id, out var saved) ? saved : spec.IsOnline;
                 existing = new WorkerEndpointOption(spec.Id, spec.Name, spec.IsLocal, isSelected, OnEndpointSelectionChanged, OnToggleWorkerPause);
-                existing.Update(spec.Name, spec.IsOnline, spec.Busy, spec.Concurrency, isPaused);
+                existing.Update(spec.Name, spec.IsOnline, spec.Busy, spec.Concurrency, isPaused, spec.NativeSmb);
                 WorkerEndpoints.Insert(Math.Min(i, WorkerEndpoints.Count), existing);
             }
             else
             {
-                existing.Update(spec.Name, spec.IsOnline, spec.Busy, spec.Concurrency, isPaused);
+                existing.Update(spec.Name, spec.IsOnline, spec.Busy, spec.Concurrency, isPaused, spec.NativeSmb);
                 int at = WorkerEndpoints.IndexOf(existing);
                 if (at != i && i < WorkerEndpoints.Count)
                     WorkerEndpoints.Move(at, i);
@@ -405,6 +439,8 @@ public partial class EncodeQueueViewModel : ObservableObject
     {
         selectedEndpoints[id] = isSelected;
         UpdateWorkersSummary();
+        if (isSelected && (hybridActive || (engine.Current.Running && !engine.Current.Halted)))
+            _ = DispatchAvailableToExternalAsync(reserveForLocal: false);
     }
 
     private void OnToggleWorkerPause(WorkerEndpointOption endpoint) => _ = ToggleWorkerPauseAsync(endpoint);
@@ -473,7 +509,10 @@ public partial class EncodeQueueViewModel : ObservableObject
         if (!useLocal && useExternal && coordinator != null)
         {
             hybridActive = false;
-            var localQueued = engine.Current.Items.Where(i => i.Status == EncodeItemStatus.Queued).ToList();
+            var localQueued = engine.Current.Items
+                .Where(i => i.Status == EncodeItemStatus.Queued && PathMapper.IsLanAccessible(i.Path))
+                .ToList();
+            int totalQueued = engine.Current.Items.Count(i => i.Status == EncodeItemStatus.Queued);
             if (localQueued.Count > 0)
             {
                 var cands = localQueued.Select(i => new EncodeCandidate
@@ -484,7 +523,14 @@ public partial class EncodeQueueViewModel : ObservableObject
                     DurationSeconds = i.DurationSeconds
                 }).ToList();
                 await coordinator.EnqueueAsync(cands, app.Settings.EncodeOrDefault(), start: true);
-                engine.ClearQueued();
+                foreach (var item in localQueued)
+                    engine.Remove(item.Id);
+                if (localQueued.Count < totalQueued)
+                    ShowToast($"Sent {Fmt.Plural(localQueued.Count, "LAN video", "LAN videos")} to external workers; {Fmt.Plural(totalQueued - localQueued.Count, "local-only video", "local-only videos")} stayed in the local queue.", 8000);
+            }
+            else if (totalQueued > 0)
+            {
+                ShowToast("None of the waiting videos are on a LAN-accessible path; select This PC to encode local folders.", 8000);
             }
             else
             {
@@ -589,14 +635,31 @@ public partial class EncodeQueueViewModel : ObservableObject
     internal void AskDeleteOriginal(EncodeQueueRow row)
     {
         bool recoverable = app.CanRecover(row.OriginalPath);
-        ConfirmTitle = row.NewDeleted ? (recoverable ? "Move the last copy to the Recycle Bin?" : "Delete the last copy permanently?")
+        bool onlyCopy = row.NewDeleted || row.IsFailed;
+        ConfirmTitle = onlyCopy ? (recoverable ? "Move the last copy to the Recycle Bin?" : "Delete the last copy permanently?")
                      : recoverable ? "Move the original to the Recycle Bin?" : "Delete the original permanently?";
         ConfirmText = $"{row.FileName}\n{row.Folder}\n\n"
-                    + (row.NewDeleted ? $"The new file has already been deleted. This is the LAST copy of the video ({row.Size}).\n"
+                    + (row.IsFailed ? $"Re-encoding failed, so there is no new file. This is the ONLY copy of the video ({row.Size}).\n"
+                     : row.NewDeleted ? $"The new file has already been deleted. This is the LAST copy of the video ({row.Size}).\n"
                                       : $"Original: {row.Size}. New file: {row.NewSize}, checked: {row.CheckText}.\n")
                     + (recoverable ? "You can restore the original from the Recycle Bin." : "This location has no Recycle Bin (a network share, for example), so this can't be undone.");
         ConfirmButton = recoverable ? "Move to Recycle Bin" : "Delete permanently";
-        Ask(() => Report(app.DeleteOriginalAfterEncode(row.Id)));
+        Ask(() =>
+        {
+            if (app.Encoder.Find(row.Id) != null)
+            {
+                Report(app.DeleteOriginalAfterEncode(row.Id));
+            }
+            else
+            {
+                var error = app.DeleteVideoFile(row.VideoId, row.OriginalPath);
+                Report(error == null
+                    ? new("", recoverable
+                        ? $"Moved {row.FileName} to the Recycle Bin ({row.Size})."
+                        : $"Deleted {row.FileName} ({row.Size}) permanently.", recoverable)
+                    : new($"Could not delete {row.FileName}: {error}", ""));
+            }
+        });
     }
 
     internal void AskDeleteNew(EncodeQueueRow row)
@@ -865,13 +928,13 @@ public partial class EncodeQueueRow : ObservableObject
         Size = Fmt.Size(i.SizeBytes); Length = Fmt.Duration(i.DurationSeconds); Summary = i.Summary;
     }
 
-    public void Update(EncodeItemInfo i, string? externalPhase = null)
+    public void Update(EncodeItemInfo i, string? externalPhase = null, string? remoteHostFallback = null)
     {
         StatusText = EncodeText.Status(i);
         IsExternal = i.IsExternal;
         IsRemoteWaiting = i.Status == EncodeItemStatus.Queued && owner.IsRemoteItem(i.Id);
         WorkerBadge = i.IsExternal ? $"External · {i.WorkerName ?? i.WorkerId}" : "";
-        ServerName = i.IsExternal ? (i.WorkerName ?? i.WorkerId ?? "") : (i.IsFinished ? Environment.MachineName : "");
+        ServerName = i.IsExternal ? (i.WorkerName ?? i.WorkerId ?? "") : (i.IsFinished ? (remoteHostFallback ?? Environment.MachineName) : "");
         HasServerName = ServerName.Length > 0;
         Detail = i.Status == EncodeItemStatus.Running
             ? (externalPhase != null
@@ -964,10 +1027,12 @@ public sealed partial class WorkerEndpointOption : ObservableObject
     public string Id { get; }
     public bool IsLocal { get; }
     public bool IsExternalOnline => !IsLocal && IsOnline;
+    public bool UsesPreload => !IsLocal && !NativeSmb;
 
     [ObservableProperty] private string name;
     [ObservableProperty] private bool isOnline;
     [ObservableProperty] private bool isPaused;
+    [ObservableProperty] private bool nativeSmb = true;
     [ObservableProperty] private int busySlots;
     [ObservableProperty] private int concurrency;
     [ObservableProperty] private bool isSelected;
@@ -987,14 +1052,16 @@ public sealed partial class WorkerEndpointOption : ObservableObject
 
     partial void OnIsSelectedChanged(bool value) => onSelectionChanged(Id, value);
     partial void OnIsOnlineChanged(bool value) => OnPropertyChanged(nameof(IsExternalOnline));
+    partial void OnNativeSmbChanged(bool value) => OnPropertyChanged(nameof(UsesPreload));
 
     [RelayCommand] private void TogglePause() => onTogglePause(this);
 
-    public void Update(string name, bool isOnline, int busySlots, int concurrency, bool isPaused = false)
+    public void Update(string name, bool isOnline, int busySlots, int concurrency, bool isPaused = false, bool nativeSmb = true)
     {
         Name = name;
         IsOnline = isOnline;
         IsPaused = isPaused;
+        NativeSmb = nativeSmb;
         BusySlots = busySlots;
         Concurrency = concurrency;
         PauseLabel = isPaused ? "Resume" : "Drain";

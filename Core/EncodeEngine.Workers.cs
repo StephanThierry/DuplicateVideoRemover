@@ -11,7 +11,8 @@ namespace deepduplicates
         string Name,
         string Os,
         int Concurrency,
-        IReadOnlyList<string>? Encoders = null);
+        IReadOnlyList<string>? Encoders = null,
+        bool NativeSmb = true);
 
     public sealed record WorkerClaimedJob(
         string JobId,
@@ -62,6 +63,7 @@ namespace deepduplicates
             public List<string> Encoders { get; set; } = new();
             public DateTime LastSeenUtc { get; set; } = DateTime.UtcNow;
             public bool IsPaused { get; set; }
+            public bool NativeSmb { get; set; } = true;
         }
 
         private readonly Dictionary<string, RegisteredWorker> workers = new(StringComparer.OrdinalIgnoreCase);
@@ -101,7 +103,8 @@ namespace deepduplicates
                         Os = req.Os ?? "",
                         Concurrency = Math.Clamp(req.Concurrency, 1, 32),
                         Encoders = req.Encoders?.ToList() ?? new(),
-                        LastSeenUtc = now
+                        LastSeenUtc = now,
+                        NativeSmb = req.NativeSmb
                     };
                     workers[w.WorkerId] = w;
                     AddLog($"Worker connected: {w.Name} ({w.Concurrency} threads)");
@@ -113,6 +116,7 @@ namespace deepduplicates
                     w.Concurrency = Math.Clamp(req.Concurrency, 1, 32);
                     if (req.Encoders != null) w.Encoders = req.Encoders.ToList();
                     w.LastSeenUtc = now;
+                    w.NativeSmb = req.NativeSmb;
                 }
                 info = ToWorkerInfoLocked(w, now);
             }
@@ -524,7 +528,7 @@ namespace deepduplicates
             int busy = items.Count(i => i.Status == EncodeItemStatus.Running &&
                 string.Equals(i.WorkerId, w.WorkerId, StringComparison.OrdinalIgnoreCase));
             bool online = now - w.LastSeenUtc <= WorkerOnlineTimeout;
-            return new WorkerStatusInfo(w.WorkerId, w.Name, w.Os, w.Concurrency, busy, w.Encoders.ToList(), w.LastSeenUtc, online, w.IsPaused);
+            return new WorkerStatusInfo(w.WorkerId, w.Name, w.Os, w.Concurrency, busy, w.Encoders.ToList(), w.LastSeenUtc, online, w.IsPaused, w.NativeSmb);
         }
 
         public string ChecksFolder => checksFolder;

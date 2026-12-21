@@ -358,9 +358,9 @@ namespace deepduplicates
             if (!item.CanDeleteOriginal) return new("The new file has not been checked, so the original is kept.", "");
             try
             {
-                // While the new file exists it must still be the one that was checked. (Once it has been deleted, the original is
-                // the last copy and the interface asked about exactly that.)
-                if (!item.NewDeleted)
+                // While a checked new file exists it must still be the one that was checked. (For failed encodes or once the new
+                // file has been deleted, the original is the only copy and the interface asked about exactly that.)
+                if (item.Status != EncodeItemStatus.Failed && !item.NewDeleted)
                 {
                     var created = new FileInfo(item.OutputPath);
                     if (!created.Exists || created.Length != item.OutputBytes)

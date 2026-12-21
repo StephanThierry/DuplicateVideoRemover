@@ -1247,3 +1247,31 @@ public class ExternalWorkerTests
         }
     }
 }
+
+public class PathMapperLanTests
+{
+    [Fact]
+    public void IsLanAccessible_ExcludesLocalDrive_AllowsUncMappedAndSynonym()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "dvr-pm-test-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            PathMapper.Save(
+                dir,
+                new[] { new PathMapping { Windows = @"D:\SharedVideos\", Linux = "/videos/" } },
+                new[] { new PathSynonym { Main = @"\\nas\video\", Alias = @"L:\" } });
+
+            Assert.True(PathMapper.IsLanAccessible(@"\\nas\video\movie.mp4"));
+            Assert.True(PathMapper.IsLanAccessible(@"L:\movie.mp4"));
+            Assert.True(PathMapper.IsLanAccessible(@"D:\SharedVideos\clip.mp4"));
+            Assert.False(PathMapper.IsLanAccessible(@"S:\LocalOnly\clip.mp4"));
+            Assert.False(PathMapper.IsLanAccessible(@"C:\Users\me\video.mp4"));
+        }
+        finally
+        {
+            PathMapper.Save(dir, Array.Empty<PathMapping>(), Array.Empty<PathSynonym>());
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+}
