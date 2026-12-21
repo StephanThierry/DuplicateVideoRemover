@@ -88,7 +88,21 @@
         <Border IsVisible="{Binding HasError}" Background="{DynamicResource GreaseWash}" CornerRadius="6" Padding="12,10" Margin="0,4,0,0">
           <TextBlock Text="{Binding Error}" TextWrapping="Wrap"/>
         </Border>
-        <TextBlock Text="{Binding WorkersSummary}" Classes="muted small" IsVisible="{Binding HasWorkers}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+        <StackPanel Spacing="4" IsVisible="{Binding HasWorkers}" Margin="0,2,0,0">
+          <TextBlock Text="{Binding WorkersSummary}" Classes="muted small" TextWrapping="Wrap"/>
+          <ItemsControl ItemsSource="{Binding WorkerEndpoints}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel Orientation="Horizontal"/>
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:WorkerEndpointOption">
+                <CheckBox Content="{Binding Label}" IsChecked="{Binding IsSelected}" IsEnabled="{Binding IsOnline}" Margin="0,0,14,2"/>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
       </StackPanel>
     </Border>
 

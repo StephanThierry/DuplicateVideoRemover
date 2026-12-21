@@ -31,7 +31,12 @@ public partial class EncodeQueueViewModel : ObservableObject
     public ObservableCollection<EncodeQueueRow> RunningItems { get; } = new();
     public ObservableCollection<EncodeQueueRow> Waiting { get; } = new();
     public ObservableCollection<EncodeQueueRow> Finished { get; } = new();
+    public ObservableCollection<WorkerEndpointOption> WorkerEndpoints { get; } = new();
+    private readonly Dictionary<string, bool> selectedEndpoints = new(StringComparer.OrdinalIgnoreCase);
+    private const string LocalEndpointId = "local";
     private CoordinatorClient? coordinator;
+    private bool showingRemote;
+    private IReadOnlyList<WorkerStatusInfo> remoteWorkers = Array.Empty<WorkerStatusInfo>();
 
     /// <summary>Set by the view: opens a folder in the file manager.</summary>
     public Func<string, Task>? OpenFolder { get; set; }
@@ -126,7 +131,7 @@ public partial class EncodeQueueViewModel : ObservableObject
         engine.ProgressChanged += _ =>
         {
             if (Interlocked.Exchange(ref applyQueued, 1) == 1) return;
-            Dispatcher.UIThread.Post(() => { Volatile.Write(ref applyQueued, 0); if (coordinator == null) Apply(engine.Current); });
+            Dispatcher.UIThread.Post(() => { Volatile.Write(ref applyQueued, 0); if (!showingRemote) Apply(engine.Current, remoteWorkers); });
         };
         Apply(engine.Current);
         _ = StartCoordinatorPollingAsync();
@@ -144,7 +149,20 @@ public partial class EncodeQueueViewModel : ObservableObject
                 {
                     var remote = await coordinator.GetQueueAsync();
                     if (remote != null)
-                        Dispatcher.UIThread.Post(() => Apply(remote));
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            remoteWorkers = remote.Workers;
+                            if (remote.Items.Count == 0 && engine.Current.Items.Count > 0)
+                            {
+                                showingRemote = false;
+                                Apply(engine.Current, remoteWorkers);
+                            }
+                            else
+                            {
+                                showingRemote = true;
+                                Apply(remote);
+                            }
+                        });
                 }
                 catch { }
                 await Task.Delay(TimeSpan.FromSeconds(2));
@@ -153,7 +171,7 @@ public partial class EncodeQueueViewModel : ObservableObject
         catch { }
     }
 
-    private void Apply(EncodeProgress p)
+    private void Apply(EncodeProgress p, IReadOnlyList<WorkerStatusInfo>? workersOverride = null)
     {
         var items = p.Items;
         lastItems = items;
@@ -172,11 +190,8 @@ public partial class EncodeQueueViewModel : ObservableObject
         var running = p.Current;
         Current = running == null ? null : rows[running.Id];
 
-        HasWorkers = p.Workers.Count > 0;
-        WorkersSummary = p.Workers.Count == 0
-            ? ""
-            : $"Workers ({p.Workers.Count(w => w.IsOnline)} online): " +
-              string.Join(", ", p.Workers.Select(w => $"{w.Name} ({w.BusySlots}/{w.Concurrency})"));
+        var workers = workersOverride is { Count: > 0 } ? workersOverride : p.Workers;
+        SyncEndpoints(workers);
 
         IsRunning = p.Running;
         CanStart = !p.Running && p.QueuedCount > 0;
@@ -240,10 +255,83 @@ public partial class EncodeQueueViewModel : ObservableObject
     private void SyncFinished(IReadOnlyList<EncodeItemInfo> items) =>
         Sync(Finished, FinishedSort.Order(items.Where(i => i.IsFinished), finishedSort, finishedSortDescending).Select(i => rows[i.Id]).ToList());
 
+    private void SyncEndpoints(IReadOnlyList<WorkerStatusInfo> externalWorkers)
+    {
+        var wanted = new List<(string Id, string Name, bool IsLocal, bool IsOnline, int Busy, int Concurrency)>();
+        int localBusy = engine.Current.Current != null ? 1 : 0;
+        wanted.Add((LocalEndpointId, $"This PC ({Environment.MachineName})", true, true, localBusy, 1));
+        foreach (var w in externalWorkers.OrderBy(w => w.Name, StringComparer.OrdinalIgnoreCase))
+            wanted.Add((w.WorkerId, w.Name, false, w.IsOnline, w.BusySlots, w.Concurrency));
+
+        var wantedIds = new HashSet<string>(wanted.Select(w => w.Id), StringComparer.OrdinalIgnoreCase);
+        for (int i = WorkerEndpoints.Count - 1; i >= 0; i--)
+        {
+            if (!wantedIds.Contains(WorkerEndpoints[i].Id))
+                WorkerEndpoints.RemoveAt(i);
+        }
+
+        for (int i = 0; i < wanted.Count; i++)
+        {
+            var spec = wanted[i];
+            var existing = WorkerEndpoints.FirstOrDefault(e => string.Equals(e.Id, spec.Id, StringComparison.OrdinalIgnoreCase));
+            if (existing == null)
+            {
+                bool isSelected = selectedEndpoints.TryGetValue(spec.Id, out var saved) ? saved : spec.IsOnline;
+                existing = new WorkerEndpointOption(spec.Id, spec.Name, spec.IsLocal, isSelected, OnEndpointSelectionChanged);
+                existing.Update(spec.Name, spec.IsOnline, spec.Busy, spec.Concurrency);
+                WorkerEndpoints.Insert(Math.Min(i, WorkerEndpoints.Count), existing);
+            }
+            else
+            {
+                existing.Update(spec.Name, spec.IsOnline, spec.Busy, spec.Concurrency);
+                int at = WorkerEndpoints.IndexOf(existing);
+                if (at != i && i < WorkerEndpoints.Count)
+                    WorkerEndpoints.Move(at, i);
+            }
+        }
+
+        UpdateWorkersSummary();
+    }
+
+    private void OnEndpointSelectionChanged(string id, bool isSelected)
+    {
+        selectedEndpoints[id] = isSelected;
+        UpdateWorkersSummary();
+    }
+
+    private void UpdateWorkersSummary()
+    {
+        HasWorkers = WorkerEndpoints.Count > 0;
+        int online = WorkerEndpoints.Count(w => w.IsOnline);
+        int selected = WorkerEndpoints.Count(w => w.IsSelected);
+        WorkersSummary = $"Workers ({online} online, {selected} selected):";
+    }
+
     [RelayCommand]
     private async Task Start()
     {
-        if (coordinator != null)
+        bool useLocal = WorkerEndpoints.Any(w => w.IsLocal && w.IsSelected);
+        bool useExternal = coordinator != null && WorkerEndpoints.Any(w => !w.IsLocal && w.IsSelected && w.IsOnline);
+
+        if (!useLocal && !useExternal)
+        {
+            Report(new("Select at least one online worker endpoint before starting.", ""));
+            return;
+        }
+
+        if (showingRemote && coordinator != null)
+        {
+            await coordinator.StartAsync();
+            return;
+        }
+
+        if (useLocal && !useExternal)
+        {
+            engine.Start();
+            return;
+        }
+
+        if (!useLocal && useExternal && coordinator != null)
         {
             var localQueued = engine.Current.Items.Where(i => i.Status == EncodeItemStatus.Queued).ToList();
             if (localQueued.Count > 0)
@@ -264,13 +352,16 @@ public partial class EncodeQueueViewModel : ObservableObject
             }
             return;
         }
+
+        // Both local and external selected while queue is local: start locally and note how to share across both
         engine.Start();
+        Report(new("", "Started encoding on this PC. To share this queue with external workers, run apps/Worker locally against the coordinator."));
     }
 
     [RelayCommand]
     private async Task Stop()
     {
-        if (coordinator != null) { await coordinator.StopAsync(); return; }
+        if (showingRemote && coordinator != null) { await coordinator.StopAsync(); return; }
         engine.Stop();
     }
     [RelayCommand] private void SkipCurrent() => engine.SkipCurrent();
@@ -567,4 +658,39 @@ public partial class EncodeQueueRow : ObservableObject
     [RelayCommand] private void Remove() => owner.Remove(this);
     [RelayCommand] private void Retry() => owner.Retry(this);
     [RelayCommand] private Task ShowFolder() => owner.ShowFolder(Folder);
+}
+
+public sealed partial class WorkerEndpointOption : ObservableObject
+{
+    private readonly Action<string, bool> onSelectionChanged;
+
+    public string Id { get; }
+    public bool IsLocal { get; }
+
+    [ObservableProperty] private string name;
+    [ObservableProperty] private bool isOnline;
+    [ObservableProperty] private int busySlots;
+    [ObservableProperty] private int concurrency;
+    [ObservableProperty] private bool isSelected;
+    [ObservableProperty] private string label = "";
+
+    public WorkerEndpointOption(string id, string name, bool isLocal, bool isSelected, Action<string, bool> onSelectionChanged)
+    {
+        Id = id;
+        this.name = name;
+        IsLocal = isLocal;
+        this.isSelected = isSelected;
+        this.onSelectionChanged = onSelectionChanged;
+    }
+
+    partial void OnIsSelectedChanged(bool value) => onSelectionChanged(Id, value);
+
+    public void Update(string name, bool isOnline, int busySlots, int concurrency)
+    {
+        Name = name;
+        IsOnline = isOnline;
+        BusySlots = busySlots;
+        Concurrency = concurrency;
+        Label = isOnline ? $"{name} ({busySlots}/{concurrency})" : $"{name} (offline)";
+    }
 }
