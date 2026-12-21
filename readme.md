@@ -182,6 +182,56 @@ A drive letter and the network path it points to are two names for the same fold
 * On a computer that can't reach the main name but can reach the alias, the alias is used there.
 * Settings shows how many videos in the database still use the alias and checks a sample of them under the main name. "Update paths" then rewrites them to the main name once; videos stored under both names become one entry.
 
+### Start worker (external encoding over LAN / SMB)
+When starting a new session, you can simply ask **"Start worker"** to bring up the headless encode worker (`apps/Worker`) and register this machine with the NAS coordinator (`http://nas.protek.dk:8095`). Internal LAN coordination requires no token or key.
+
+**1. Docker on the LLM server (direct SMB2/3, no host mount required)**  
+Ensure `deploy/llm-server/.env` exists (gitignored):
+
+```dotenv
+DVR_SERVER=http://nas.protek.dk:8095
+DVR_WORKER_NAME=llm-server
+DVR_CONCURRENCY=1
+DVR_SMB_HOST=nas.protek.dk
+DVR_SMB_SHARE=video
+DVR_SMB_USER=<smb-user>
+DVR_SMB_PASS=<smb-pass>
+DVR_SMB_PREFIX=/videos,/volume1/video
+```
+
+* Use `DVR_CONCURRENCY=1` for CPU encoding (`libx265` / `libx264`), or `2` for GPU encoding (`hevc_nvenc` / `h264_nvenc`).
+* Start / rebuild the worker:
+
+```bash
+docker compose -f deploy/llm-server/docker-compose.yml up -d --build
+```
+
+**2. Standalone on a workstation (Windows / Linux / macOS, e.g. `msi`)**  
+To have a Desktop PC also accept 1 encode job in parallel alongside the Desktop UI:
+
+```bash
+dotnet run --project apps/Worker -- --name msi --concurrency 1 --server http://nas.protek.dk:8095
+```
+
+* Omit `--server` on the same LAN subnet to auto-discover the coordinator via UDP beacon (`8097`).
+* Supported flags / environment variables:
+  * `--name` / `DVR_WORKER_NAME` (default: machine hostname)
+  * `--concurrency` / `DVR_CONCURRENCY` (1–32, default: `2`)
+  * `--server` / `DVR_SERVER` (coordinator URL)
+  * `--beacon-port` / `DVR_BEACON_PORT` (default: `8097`)
+  * `--ffmpeg` / `DVR_FFMPEG` (default: `ffmpeg`)
+  * `DVR_SMB_HOST`, `DVR_SMB_SHARE`, `DVR_SMB_USER`, `DVR_SMB_PASS`, `DVR_SMB_DOMAIN`, `DVR_SMB_PREFIX` (direct SMB2/3 file transport; downloads source to temp, encodes and verifies locally, uploads result atomically via `.dvrpart` rename)
+
+**3. Verify registration**
+
+```bash
+curl -s http://nas.protek.dk:8095/api/workers
+docker logs --tail 20 duplicate-video-remover-worker
+```
+
+**4. NAS coordinator (`deploy/synology/docker-compose.yml`)**  
+Runs as coordinator-only (`DVR_ALLOW_LOCAL_ENCODE=false`, `network_mode: host`, port `8095`, UDP beacon `8097`). After uploading `duplicatevideoremover-image.tar` to `\\nas.protek.dk\software\Docker\`, redeploy via `ProtekDeploy` (`POST http://nas.protek.dk:9000/deploy` with `{"tar":"duplicatevideoremover-image.tar","project":"duplicatevideoremover"}`).
+
 ### How it works
 1. The program first indexes all video-files in the folders specified in "contentFolders" in settings.json and reads the video metadata (size and duration) and 3 screenshots are made at 25%, 50% and 75%.
 The screenshots are saved in the `_screens`-folder and the metadate is saved in a SQLite DB. This means you can stop the program at any time, it will resume where it left off within a few seconds or minutes, depending on the hardware and the amount of files in the indexed folders.  It will remember each file it indexes on the path so you have to delete the .db file to reset the program to zero. If you do, you must also delete the content of the "_screens" folder, since it will no longer match the indexes of a new database.
