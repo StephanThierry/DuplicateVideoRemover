@@ -70,6 +70,64 @@ namespace deepduplicates
         private readonly HashSet<string> cancelledJobs = new(StringComparer.OrdinalIgnoreCase);
         private bool allowLocalEncode = true;
 
+        private string WorkersFile => Path.Combine(Path.GetDirectoryName(stateFile) ?? ".", "workers.json");
+
+        private sealed record PersistedWorker(
+            string WorkerId,
+            string Name,
+            string Os,
+            int Concurrency,
+            List<string> Encoders,
+            DateTime LastSeenUtc,
+            bool IsPaused,
+            bool NativeSmb);
+
+        private void LoadWorkers()
+        {
+            try
+            {
+                if (!File.Exists(WorkersFile)) return;
+                var list = System.Text.Json.JsonSerializer.Deserialize<List<PersistedWorker>>(File.ReadAllText(WorkersFile));
+                if (list == null) return;
+                lock (sync)
+                {
+                    foreach (var p in list)
+                    {
+                        if (string.IsNullOrWhiteSpace(p.WorkerId)) continue;
+                        workers[p.WorkerId] = new RegisteredWorker
+                        {
+                            WorkerId = p.WorkerId,
+                            Name = string.IsNullOrWhiteSpace(p.Name) ? p.WorkerId : p.Name,
+                            Os = p.Os ?? "",
+                            Concurrency = Math.Clamp(p.Concurrency, 1, 32),
+                            Encoders = p.Encoders ?? new(),
+                            LastSeenUtc = p.LastSeenUtc,
+                            IsPaused = p.IsPaused,
+                            NativeSmb = p.NativeSmb
+                        };
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private void SaveWorkersLocked()
+        {
+            try
+            {
+                var list = workers.Values
+                    .OrderByDescending(w => w.LastSeenUtc)
+                    .Take(50)
+                    .Select(w => new PersistedWorker(w.WorkerId, w.Name, w.Os, w.Concurrency, w.Encoders, w.LastSeenUtc, w.IsPaused, w.NativeSmb))
+                    .ToList();
+                var json = System.Text.Json.JsonSerializer.Serialize(list, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+                var tmp = WorkersFile + ".tmp";
+                File.WriteAllText(tmp, json);
+                File.Move(tmp, WorkersFile, overwrite: true);
+            }
+            catch { }
+        }
+
         public bool AllowLocalEncode
         {
             get { lock (sync) return allowLocalEncode; }
@@ -119,6 +177,7 @@ namespace deepduplicates
                     w.NativeSmb = req.NativeSmb;
                 }
                 info = ToWorkerInfoLocked(w, now);
+                SaveWorkersLocked();
             }
             Publish();
             return info;

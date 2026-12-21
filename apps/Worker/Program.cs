@@ -56,25 +56,52 @@ if (!string.IsNullOrWhiteSpace(token))
 
 bool nativeSmb = OperatingSystem.IsWindows() || !smbConfig.HasDefaultShare;
 var regReq = new WorkerRegistrationRequest(workerId, workerName, Environment.OSVersion.Platform.ToString(), concurrency, encoders, nativeSmb);
-var regResp = await http.PostAsJsonAsync("/api/workers/register", regReq);
-if (!regResp.IsSuccessStatusCode)
-{
-    Console.Error.WriteLine($"Failed to register with coordinator: HTTP {(int)regResp.StatusCode} {await regResp.Content.ReadAsStringAsync()}");
-    return 1;
-}
 
 using var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
-// Idle heartbeat loop so coordinator always sees worker as online
+async Task<bool> RegisterAsync(bool logOnSuccess, CancellationToken ct)
+{
+    try
+    {
+        var resp = await http.PostAsJsonAsync("/api/workers/register", regReq, ct);
+        if (!resp.IsSuccessStatusCode)
+        {
+            Console.Error.WriteLine($"Failed to register with coordinator: HTTP {(int)resp.StatusCode} {await resp.Content.ReadAsStringAsync(ct)}");
+            return false;
+        }
+        if (logOnSuccess)
+            Console.WriteLine($"Registered with coordinator '{serverUrl}' as '{workerName}' ({workerId})");
+        return true;
+    }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+        Console.Error.WriteLine($"Register error: {ex.Message}");
+        return false;
+    }
+}
+
+// Keep retrying registration at startup so the worker survives coordinator restarts or boot ordering.
+while (!cts.IsCancellationRequested && !await RegisterAsync(logOnSuccess: true, cts.Token))
+{
+    try { await Task.Delay(TimeSpan.FromSeconds(5), cts.Token); }
+    catch (OperationCanceledException) { return 0; }
+}
+
+// Idle heartbeat loop so coordinator always sees worker as online and re-registers if coordinator restarts
 var idleHeartbeat = Task.Run(async () =>
 {
     while (!cts.IsCancellationRequested)
     {
         try
         {
-            await http.PostAsJsonAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/heartbeat",
+            var hbResp = await http.PostAsJsonAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/heartbeat",
                 new WorkerHeartbeatRequest(null, 0, 0, 0, 0), cts.Token);
+            if (hbResp.StatusCode == HttpStatusCode.NotFound)
+            {
+                Console.WriteLine("Coordinator did not recognize worker (likely restarted); re-registering...");
+                await RegisterAsync(logOnSuccess: true, cts.Token);
+            }
         }
         catch { }
         try { await Task.Delay(TimeSpan.FromSeconds(20), cts.Token); }
@@ -98,6 +125,13 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
         try
         {
             var resp = await http.PostAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/claim", null, ct);
+            if (resp.StatusCode == HttpStatusCode.NotFound)
+            {
+                Console.WriteLine($"[slot {slot}] Coordinator did not recognize worker; re-registering...");
+                await RegisterAsync(logOnSuccess: true, ct);
+                await Task.Delay(TimeSpan.FromSeconds(3), ct);
+                continue;
+            }
             if (resp.StatusCode == HttpStatusCode.NoContent)
             {
                 await Task.Delay(TimeSpan.FromSeconds(3), ct);

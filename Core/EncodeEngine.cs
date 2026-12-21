@@ -138,6 +138,7 @@ namespace deepduplicates
             checker = new EncodeChecker(this.runner);
             checksFolder = Path.Combine(Path.GetDirectoryName(stateFile)!, "encode_checks");
             Load();
+            LoadWorkers();
             Current = Snapshot();
         }
 
