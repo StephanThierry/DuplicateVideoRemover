@@ -179,8 +179,8 @@ workersApi.AddEndpointFilter(async (efc, next) =>
     return await next(efc);
 });
 
-workersApi.MapGet("", () => Results.Ok(controller.Encoder.Current.Workers));
-workersApi.MapGet("/queue", () => Results.Ok(controller.Encoder.Current));
+workersApi.MapGet("", () => Results.Ok(controller.Encoder.GetCurrentWorkers()));
+workersApi.MapGet("/queue", () => Results.Ok(controller.Encoder.GetCurrentSnapshot()));
 workersApi.MapPost("/enqueue", (WorkerEnqueueRequest req) =>
 {
     var res = controller.Encoder.Enqueue(req.Candidates, req.Settings);
@@ -188,7 +188,26 @@ workersApi.MapPost("/enqueue", (WorkerEnqueueRequest req) =>
     return Results.Ok(res);
 });
 workersApi.MapPost("/start", () => { controller.Encoder.Start(); return Results.Ok(); });
-workersApi.MapPost("/stop", () => { controller.Encoder.Stop(); return Results.Ok(); });
+workersApi.MapPost("/stop", () =>
+{
+    int cancelled = controller.Encoder.StopAllExternalJobs();
+    controller.Encoder.Stop();
+    return Results.Ok(new { cancelled });
+});
+workersApi.MapPost("/clear-waiting", () => { controller.Encoder.ClearQueued(); return Results.Ok(); });
+workersApi.MapPost("/clear-finished", () => { controller.Encoder.ClearFinished(); return Results.Ok(); });
+workersApi.MapPost("/jobs/{jobId}/skip", (string jobId) =>
+    controller.Encoder.SkipJob(jobId) ? Results.Ok() : Results.NotFound());
+workersApi.MapPost("/jobs/{jobId}/requeue", (string jobId) =>
+    controller.Encoder.RequeueJob(jobId) ? Results.Ok() : Results.NotFound());
+workersApi.MapPost("/jobs/{jobId}/retry", (string jobId) =>
+    controller.Encoder.RetryJob(jobId) ? Results.Ok() : Results.NotFound());
+workersApi.MapDelete("/jobs/{jobId}", (string jobId) =>
+    controller.Encoder.RemoveJob(jobId) ? Results.Ok() : Results.NotFound());
+workersApi.MapPost("/{workerId}/pause", (string workerId) =>
+    controller.Encoder.SetWorkerPaused(workerId, true) ? Results.Ok() : Results.NotFound());
+workersApi.MapPost("/{workerId}/resume", (string workerId) =>
+    controller.Encoder.SetWorkerPaused(workerId, false) ? Results.Ok() : Results.NotFound());
 workersApi.MapPost("/register", (WorkerRegistrationRequest req) =>
     Results.Ok(controller.Encoder.RegisterWorker(req)));
 workersApi.MapPost("/{workerId}/claim", (string workerId) =>
@@ -197,7 +216,9 @@ workersApi.MapPost("/{workerId}/claim", (string workerId) =>
     return job == null ? Results.NoContent() : Results.Ok(job);
 });
 workersApi.MapPost("/{workerId}/heartbeat", (string workerId, WorkerHeartbeatRequest req) =>
-    controller.Encoder.UpdateWorkerHeartbeat(workerId, req) ? Results.Ok() : Results.NotFound());
+    controller.Encoder.UpdateWorkerHeartbeatWithControl(workerId, req, out var resp)
+        ? Results.Ok(resp)
+        : Results.NotFound());
 workersApi.MapPost("/{workerId}/complete", (string workerId, WorkerCompleteRequest req) =>
     controller.Encoder.CompleteWorkerJob(workerId, req) ? Results.Ok() : Results.NotFound());
 workersApi.MapPost("/{workerId}/checkshot/{jobId}", async (string workerId, string jobId, HttpRequest req) =>

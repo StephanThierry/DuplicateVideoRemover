@@ -124,6 +124,8 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
         SmbLocation? smbSrc = null;
         SmbLocation? smbDst = null;
         string? tempSmbDir = null;
+        using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var jobCt = jobCts.Token;
 
         if (!File.Exists(localSrc))
         {
@@ -148,7 +150,13 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
             {
                 Console.WriteLine($"[slot {slot}] SMB download \\\\{smbSrc.Host}\\{smbSrc.Share}\\{smbSrc.RelativePath}");
                 await RunWithHeartbeatAsync(job.JobId, "Pre-loading from share...",
-                    report => Task.Run(() => SmbFileTransport.Download(smbSrc, smbConfig, localSrc, ct, report), ct), ct);
+                    report => Task.Run(() => SmbFileTransport.Download(smbSrc, smbConfig, localSrc, jobCt, report), jobCt), jobCts, jobCt);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                TryDeleteDir(tempSmbDir);
+                Console.WriteLine($"[slot {slot}] Cancelled during SMB download: {job.JobId}");
+                continue;
             }
             catch (Exception ex)
             {
@@ -189,7 +197,7 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
         proc.Start();
         var stderrTask = Task.Run(async () =>
         {
-            while (await proc.StandardError.ReadLineAsync(ct) is { } line)
+            while (await proc.StandardError.ReadLineAsync(jobCt) is { } line)
             {
                 lock (tail)
                 {
@@ -197,31 +205,52 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
                     if (tail.Count > 20) tail.Dequeue();
                 }
             }
-        }, ct);
+        }, jobCt);
 
-        while (await proc.StandardOutput.ReadLineAsync(ct) is { } line)
+        try
         {
-            var eq = line.IndexOf('=');
-            if (eq <= 0) continue;
-            var k = line[..eq];
-            var v = line[(eq + 1)..];
-            if (k == "out_time_us" && long.TryParse(v, out var us) && job.DurationSeconds > 0)
-                lastFraction = Math.Clamp(us / 1_000_000.0 / job.DurationSeconds, 0, 0.999);
-            else if (k == "fps" && double.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var fps))
-                lastFps = fps;
-            else if (k == "speed" && v.EndsWith("x") && double.TryParse(v[..^1], System.Globalization.CultureInfo.InvariantCulture, out var spd))
-                lastSpeed = spd;
-
-            if (DateTime.UtcNow - lastHb >= TimeSpan.FromSeconds(3))
+            while (await proc.StandardOutput.ReadLineAsync(jobCt) is { } line)
             {
-                lastHb = DateTime.UtcNow;
-                long partBytes = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
-                _ = http.PostAsJsonAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/heartbeat",
-                    new WorkerHeartbeatRequest(job.JobId, lastFraction, lastFps, lastSpeed, partBytes), ct);
+                var eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                var k = line[..eq];
+                var v = line[(eq + 1)..];
+                if (k == "out_time_us" && long.TryParse(v, out var us) && job.DurationSeconds > 0)
+                    lastFraction = Math.Clamp(us / 1_000_000.0 / job.DurationSeconds, 0, 0.999);
+                else if (k == "fps" && double.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var fps))
+                    lastFps = fps;
+                else if (k == "speed" && v.EndsWith("x") && double.TryParse(v[..^1], System.Globalization.CultureInfo.InvariantCulture, out var spd))
+                    lastSpeed = spd;
+
+                if (DateTime.UtcNow - lastHb >= TimeSpan.FromSeconds(3))
+                {
+                    lastHb = DateTime.UtcNow;
+                    long partBytes = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
+                    if (await SendHeartbeatAndCheckCancelAsync(job.JobId, lastFraction, lastFps, lastSpeed, partBytes, null, jobCt))
+                    {
+                        jobCts.Cancel();
+                        break;
+                    }
+                }
             }
+
+            if (!jobCt.IsCancellationRequested)
+                await proc.WaitForExitAsync(jobCt);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Cancelled by coordinator
         }
 
-        await proc.WaitForExitAsync(ct);
+        if (jobCt.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            TryDelete(partPath);
+            if (tempSmbDir != null) TryDeleteDir(tempSmbDir);
+            Console.WriteLine($"[slot {slot}] Cancelled by coordinator: {job.JobId}");
+            continue;
+        }
+
         await stderrTask;
 
         if (proc.ExitCode != 0 || !File.Exists(partPath))
@@ -265,7 +294,13 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
             {
                 Console.WriteLine($"[slot {slot}] SMB upload \\\\{smbDst.Host}\\{smbDst.Share}\\{smbDst.RelativePath}");
                 await RunWithHeartbeatAsync(job.JobId, "Uploading to share...",
-                    report => Task.Run(() => SmbFileTransport.Upload(smbDst, smbConfig, localDst, ct, report), ct), ct);
+                    report => Task.Run(() => SmbFileTransport.Upload(smbDst, smbConfig, localDst, jobCt, report), jobCt), jobCts, jobCt);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                if (tempSmbDir != null) TryDeleteDir(tempSmbDir);
+                Console.WriteLine($"[slot {slot}] Cancelled during SMB upload: {job.JobId}");
+                continue;
             }
             catch (Exception ex)
             {
@@ -286,7 +321,24 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
     }
 }
 
-async Task RunWithHeartbeatAsync(string jobId, string logLine, Func<Action<long, long>, Task> action, CancellationToken ct)
+async Task<bool> SendHeartbeatAndCheckCancelAsync(string jobId, double fraction, double fps, double speed, long outputBytes, string? logLine, CancellationToken ct)
+{
+    try
+    {
+        using var resp = await http.PostAsJsonAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/heartbeat",
+            new WorkerHeartbeatRequest(jobId, fraction, fps, speed, outputBytes, logLine), ct);
+        if (resp.StatusCode == HttpStatusCode.NotFound) return false;
+        if (resp.IsSuccessStatusCode)
+        {
+            var body = await resp.Content.ReadFromJsonAsync<WorkerHeartbeatResponse>(cancellationToken: ct);
+            return body?.Cancel ?? false;
+        }
+    }
+    catch { }
+    return false;
+}
+
+async Task RunWithHeartbeatAsync(string jobId, string logLine, Func<Action<long, long>, Task> action, CancellationTokenSource jobCts, CancellationToken ct)
 {
     long bytesDone = 0;
     long totalBytes = 0;
@@ -302,16 +354,16 @@ async Task RunWithHeartbeatAsync(string jobId, string logLine, Func<Action<long,
         bool first = true;
         while (!hbCts.IsCancellationRequested)
         {
-            try
+            long done = Interlocked.Read(ref bytesDone);
+            long total = Interlocked.Read(ref totalBytes);
+            double frac = total > 0 ? Math.Clamp((double)done / total, 0, 0.999) : 0;
+            bool cancel = await SendHeartbeatAndCheckCancelAsync(jobId, frac, 0, 0, done, first ? logLine : null, hbCts.Token);
+            first = false;
+            if (cancel)
             {
-                long done = Interlocked.Read(ref bytesDone);
-                long total = Interlocked.Read(ref totalBytes);
-                double frac = total > 0 ? Math.Clamp((double)done / total, 0, 0.999) : 0;
-                await http.PostAsJsonAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/heartbeat",
-                    new WorkerHeartbeatRequest(jobId, frac, 0, 0, done, first ? logLine : null), hbCts.Token);
-                first = false;
+                jobCts.Cancel();
+                break;
             }
-            catch { }
             try { await Task.Delay(TimeSpan.FromSeconds(3), hbCts.Token); }
             catch (OperationCanceledException) { break; }
         }

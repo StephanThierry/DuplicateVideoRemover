@@ -78,6 +78,54 @@ namespace deepduplicates
             resp.EnsureSuccessStatusCode();
         }
 
+        public async Task SkipJobAsync(string jobId, CancellationToken ct = default)
+        {
+            using var resp = await http.PostAsync($"/api/workers/jobs/{Uri.EscapeDataString(jobId)}/skip", null, ct);
+            resp.EnsureSuccessStatusCode();
+        }
+
+        public async Task RequeueJobAsync(string jobId, CancellationToken ct = default)
+        {
+            using var resp = await http.PostAsync($"/api/workers/jobs/{Uri.EscapeDataString(jobId)}/requeue", null, ct);
+            resp.EnsureSuccessStatusCode();
+        }
+
+        public async Task RetryJobAsync(string jobId, CancellationToken ct = default)
+        {
+            using var resp = await http.PostAsync($"/api/workers/jobs/{Uri.EscapeDataString(jobId)}/retry", null, ct);
+            resp.EnsureSuccessStatusCode();
+        }
+
+        public async Task<bool> RemoveJobAsync(string jobId, CancellationToken ct = default)
+        {
+            using var resp = await http.DeleteAsync($"/api/workers/jobs/{Uri.EscapeDataString(jobId)}", ct);
+            return resp.IsSuccessStatusCode;
+        }
+
+        public async Task ClearWaitingAsync(CancellationToken ct = default)
+        {
+            using var resp = await http.PostAsync("/api/workers/clear-waiting", null, ct);
+            resp.EnsureSuccessStatusCode();
+        }
+
+        public async Task ClearFinishedAsync(CancellationToken ct = default)
+        {
+            using var resp = await http.PostAsync("/api/workers/clear-finished", null, ct);
+            resp.EnsureSuccessStatusCode();
+        }
+
+        public async Task PauseWorkerAsync(string workerId, CancellationToken ct = default)
+        {
+            using var resp = await http.PostAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/pause", null, ct);
+            resp.EnsureSuccessStatusCode();
+        }
+
+        public async Task ResumeWorkerAsync(string workerId, CancellationToken ct = default)
+        {
+            using var resp = await http.PostAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/resume", null, ct);
+            resp.EnsureSuccessStatusCode();
+        }
+
         public void Dispose() => http.Dispose();
     }
 }

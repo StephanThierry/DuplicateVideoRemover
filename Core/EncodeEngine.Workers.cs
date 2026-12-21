@@ -31,6 +31,8 @@ namespace deepduplicates
         long OutputBytes,
         string? LogLine = null);
 
+    public sealed record WorkerHeartbeatResponse(bool Cancel = false);
+
     public sealed record WorkerCompleteRequest(
         string JobId,
         EncodeItemStatus Status,
@@ -59,9 +61,11 @@ namespace deepduplicates
             public int Concurrency { get; set; }
             public List<string> Encoders { get; set; } = new();
             public DateTime LastSeenUtc { get; set; } = DateTime.UtcNow;
+            public bool IsPaused { get; set; }
         }
 
         private readonly Dictionary<string, RegisteredWorker> workers = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> cancelledJobs = new(StringComparer.OrdinalIgnoreCase);
         private bool allowLocalEncode = true;
 
         public bool AllowLocalEncode
@@ -130,7 +134,7 @@ namespace deepduplicates
                     return null;
 
                 worker.LastSeenUtc = now;
-                if (halted)
+                if (halted || worker.IsPaused)
                 {
                     if (changed) Publish();
                     return null;
@@ -191,9 +195,13 @@ namespace deepduplicates
         }
 
         public bool UpdateWorkerHeartbeat(string workerId, WorkerHeartbeatRequest hb)
+            => UpdateWorkerHeartbeatWithControl(workerId, hb, out _);
+
+        public bool UpdateWorkerHeartbeatWithControl(string workerId, WorkerHeartbeatRequest hb, out WorkerHeartbeatResponse response)
         {
             bool found = false;
             bool publish = false;
+            bool cancel = false;
 
             lock (sync)
             {
@@ -206,19 +214,30 @@ namespace deepduplicates
 
                 if (!string.IsNullOrWhiteSpace(hb.JobId))
                 {
-                    var item = items.FirstOrDefault(i => i.Id == hb.JobId &&
-                        i.Status == EncodeItemStatus.Running &&
-                        string.Equals(i.WorkerId, workerId, StringComparison.OrdinalIgnoreCase));
-                    if (item != null)
+                    if (cancelledJobs.Remove(hb.JobId))
                     {
-                        item.Fraction = Math.Clamp(hb.Fraction, 0, 1);
-                        item.Fps = Math.Max(0, hb.Fps);
-                        item.Speed = Math.Max(0, hb.Speed);
-                        item.OutputBytes = Math.Max(0, hb.OutputBytes);
-                        item.LeaseExpiresUtc = now.Add(WorkerLeaseDuration);
-                        if (!string.IsNullOrWhiteSpace(hb.LogLine))
-                            AddLog($"[{item.WorkerName}] {hb.LogLine}");
-                        publish = true;
+                        cancel = true;
+                    }
+                    else
+                    {
+                        var item = items.FirstOrDefault(i => i.Id == hb.JobId &&
+                            i.Status == EncodeItemStatus.Running &&
+                            string.Equals(i.WorkerId, workerId, StringComparison.OrdinalIgnoreCase));
+                        if (item != null)
+                        {
+                            item.Fraction = Math.Clamp(hb.Fraction, 0, 1);
+                            item.Fps = Math.Max(0, hb.Fps);
+                            item.Speed = Math.Max(0, hb.Speed);
+                            item.OutputBytes = Math.Max(0, hb.OutputBytes);
+                            item.LeaseExpiresUtc = now.Add(WorkerLeaseDuration);
+                            if (!string.IsNullOrWhiteSpace(hb.LogLine))
+                                AddLog($"[{item.WorkerName}] {hb.LogLine}");
+                            publish = true;
+                        }
+                        else
+                        {
+                            cancel = true;
+                        }
                     }
                 }
 
@@ -226,7 +245,173 @@ namespace deepduplicates
             }
 
             if (publish) Publish();
+            response = new WorkerHeartbeatResponse(cancel);
             return found;
+        }
+
+        public int StopAllExternalJobs()
+        {
+            int count = 0;
+            lock (sync)
+            {
+                halted = true;
+                foreach (var item in items.Where(i => i.Status == EncodeItemStatus.Running && !string.IsNullOrEmpty(i.WorkerId)))
+                {
+                    cancelledJobs.Add(item.Id);
+                    AddLog($"Stopped on {item.WorkerName ?? item.WorkerId}: re-queuing {Path.GetFileName(item.Path)}");
+                    item.Status = EncodeItemStatus.Queued;
+                    item.StartedUtc = null;
+                    item.Fraction = 0;
+                    item.Fps = 0;
+                    item.Speed = 0;
+                    item.OutputBytes = 0;
+                    item.WorkerId = null;
+                    item.WorkerName = null;
+                    item.LeaseExpiresUtc = null;
+                    count++;
+                }
+                if (count > 0) Save();
+            }
+            Publish();
+            return count;
+        }
+
+        public bool SkipJob(string jobId)
+        {
+            bool changed = false;
+            lock (sync)
+            {
+                var item = items.FirstOrDefault(i => i.Id == jobId);
+                if (item == null || item.Status is not (EncodeItemStatus.Running or EncodeItemStatus.Queued))
+                    return false;
+
+                if (item.Status == EncodeItemStatus.Running && !string.IsNullOrEmpty(item.WorkerId))
+                    cancelledJobs.Add(item.Id);
+
+                item.Status = EncodeItemStatus.Skipped;
+                item.Message = "Skipped by user";
+                item.FinishedUtc = DateTime.UtcNow;
+                item.WorkerId = null;
+                item.WorkerName = null;
+                item.LeaseExpiresUtc = null;
+                AddLog($"Skipped: {Path.GetFileName(item.Path)}");
+                Save();
+                changed = true;
+            }
+            if (changed) Publish();
+            return changed;
+        }
+
+        public bool RequeueJob(string jobId)
+        {
+            bool changed = false;
+            lock (sync)
+            {
+                var item = items.FirstOrDefault(i => i.Id == jobId);
+                if (item == null || item.Status != EncodeItemStatus.Running)
+                    return false;
+
+                if (!string.IsNullOrEmpty(item.WorkerId))
+                    cancelledJobs.Add(item.Id);
+
+                AddLog($"Re-queued from {item.WorkerName ?? item.WorkerId ?? "worker"}: {Path.GetFileName(item.Path)}");
+                item.Status = EncodeItemStatus.Queued;
+                item.StartedUtc = null;
+                item.Fraction = 0;
+                item.Fps = 0;
+                item.Speed = 0;
+                item.OutputBytes = 0;
+                item.Message = "";
+                item.WorkerId = null;
+                item.WorkerName = null;
+                item.LeaseExpiresUtc = null;
+                Save();
+                changed = true;
+            }
+            if (changed) Publish();
+            return changed;
+        }
+
+        public bool RemoveJob(string jobId)
+        {
+            bool changed = false;
+            lock (sync)
+            {
+                var item = items.FirstOrDefault(i => i.Id == jobId);
+                if (item == null || item.Status is not (EncodeItemStatus.Queued or EncodeItemStatus.Running))
+                    return false;
+
+                if (item.Status == EncodeItemStatus.Running && !string.IsNullOrEmpty(item.WorkerId))
+                    cancelledJobs.Add(item.Id);
+
+                items.Remove(item);
+                AddLog($"Removed from queue: {Path.GetFileName(item.Path)}");
+                Save();
+                changed = true;
+            }
+            if (changed) Publish();
+            return changed;
+        }
+
+        public bool RetryJob(string jobId)
+        {
+            bool changed = false;
+            lock (sync)
+            {
+                var item = items.FirstOrDefault(i => i.Id == jobId);
+                if (item == null || item.Status is not (EncodeItemStatus.Failed or EncodeItemStatus.Skipped or EncodeItemStatus.Incomplete))
+                    return false;
+
+                item.Status = EncodeItemStatus.Queued;
+                item.StartedUtc = null;
+                item.FinishedUtc = null;
+                item.Fraction = 0;
+                item.Fps = 0;
+                item.Speed = 0;
+                item.OutputBytes = 0;
+                item.Message = "";
+                item.Check = "";
+                item.CheckOk = false;
+                item.HasCheckShots = false;
+                item.WorkerId = null;
+                item.WorkerName = null;
+                item.LeaseExpiresUtc = null;
+                AddLog($"Retrying: {Path.GetFileName(item.Path)}");
+                Save();
+                changed = true;
+            }
+            if (changed) Publish();
+            return changed;
+        }
+
+        public bool SetWorkerPaused(string workerId, bool paused)
+        {
+            bool found = false;
+            lock (sync)
+            {
+                if (workers.TryGetValue(workerId, out var w))
+                {
+                    w.IsPaused = paused;
+                    AddLog(paused ? $"Worker paused (draining): {w.Name}" : $"Worker resumed: {w.Name}");
+                    found = true;
+                }
+            }
+            if (found) Publish();
+            return found;
+        }
+
+        public IReadOnlyList<WorkerStatusInfo> GetCurrentWorkers()
+        {
+            lock (sync) return GetWorkersLocked();
+        }
+
+        public EncodeProgress GetCurrentSnapshot()
+        {
+            lock (sync)
+            {
+                ReapExpiredLeasesLocked(DateTime.UtcNow);
+                return Current with { Workers = GetWorkersLocked() };
+            }
         }
 
         public bool CompleteWorkerJob(string workerId, WorkerCompleteRequest req)
@@ -339,7 +524,7 @@ namespace deepduplicates
             int busy = items.Count(i => i.Status == EncodeItemStatus.Running &&
                 string.Equals(i.WorkerId, w.WorkerId, StringComparison.OrdinalIgnoreCase));
             bool online = now - w.LastSeenUtc <= WorkerOnlineTimeout;
-            return new WorkerStatusInfo(w.WorkerId, w.Name, w.Os, w.Concurrency, busy, w.Encoders.ToList(), w.LastSeenUtc, online);
+            return new WorkerStatusInfo(w.WorkerId, w.Name, w.Os, w.Concurrency, busy, w.Encoders.ToList(), w.LastSeenUtc, online, w.IsPaused);
         }
 
         public string ChecksFolder => checksFolder;

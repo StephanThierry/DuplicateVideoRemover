@@ -63,7 +63,8 @@ namespace deepduplicates
         int BusySlots,
         IReadOnlyList<string> Encoders,
         DateTime LastSeenUtc,
-        bool IsOnline);
+        bool IsOnline,
+        bool IsPaused = false);
 
     /// <summary>A snapshot of the encode queue and the run in progress, reported to the interfaces.</summary>
     public sealed record EncodeProgress

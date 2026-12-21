@@ -368,6 +368,8 @@ public partial class EncodeQueueViewModel : ObservableObject
         foreach (var w in externalWorkers.OrderBy(w => w.Name, StringComparer.OrdinalIgnoreCase))
             wanted.Add((w.WorkerId, w.Name, false, w.IsOnline, w.BusySlots, w.Concurrency));
 
+        var pausedById = externalWorkers.ToDictionary(w => w.WorkerId, w => w.IsPaused, StringComparer.OrdinalIgnoreCase);
+
         var wantedIds = new HashSet<string>(wanted.Select(w => w.Id), StringComparer.OrdinalIgnoreCase);
         for (int i = WorkerEndpoints.Count - 1; i >= 0; i--)
         {
@@ -378,17 +380,18 @@ public partial class EncodeQueueViewModel : ObservableObject
         for (int i = 0; i < wanted.Count; i++)
         {
             var spec = wanted[i];
+            bool isPaused = pausedById.TryGetValue(spec.Id, out var p) && p;
             var existing = WorkerEndpoints.FirstOrDefault(e => string.Equals(e.Id, spec.Id, StringComparison.OrdinalIgnoreCase));
             if (existing == null)
             {
                 bool isSelected = selectedEndpoints.TryGetValue(spec.Id, out var saved) ? saved : spec.IsOnline;
-                existing = new WorkerEndpointOption(spec.Id, spec.Name, spec.IsLocal, isSelected, OnEndpointSelectionChanged);
-                existing.Update(spec.Name, spec.IsOnline, spec.Busy, spec.Concurrency);
+                existing = new WorkerEndpointOption(spec.Id, spec.Name, spec.IsLocal, isSelected, OnEndpointSelectionChanged, OnToggleWorkerPause);
+                existing.Update(spec.Name, spec.IsOnline, spec.Busy, spec.Concurrency, isPaused);
                 WorkerEndpoints.Insert(Math.Min(i, WorkerEndpoints.Count), existing);
             }
             else
             {
-                existing.Update(spec.Name, spec.IsOnline, spec.Busy, spec.Concurrency);
+                existing.Update(spec.Name, spec.IsOnline, spec.Busy, spec.Concurrency, isPaused);
                 int at = WorkerEndpoints.IndexOf(existing);
                 if (at != i && i < WorkerEndpoints.Count)
                     WorkerEndpoints.Move(at, i);
@@ -402,6 +405,24 @@ public partial class EncodeQueueViewModel : ObservableObject
     {
         selectedEndpoints[id] = isSelected;
         UpdateWorkersSummary();
+    }
+
+    private void OnToggleWorkerPause(WorkerEndpointOption endpoint) => _ = ToggleWorkerPauseAsync(endpoint);
+
+    private async Task ToggleWorkerPauseAsync(WorkerEndpointOption endpoint)
+    {
+        if (coordinator == null || endpoint.IsLocal) return;
+        try
+        {
+            if (endpoint.IsPaused)
+                await coordinator.ResumeWorkerAsync(endpoint.Id);
+            else
+                await coordinator.PauseWorkerAsync(endpoint.Id);
+        }
+        catch (Exception ex)
+        {
+            Dispatcher.UIThread.Post(() => ShowToast($"Could not update worker state: {ex.Message}", 8000));
+        }
     }
 
     private void UpdateWorkersSummary()
@@ -487,10 +508,45 @@ public partial class EncodeQueueViewModel : ObservableObject
         if (engine.Current.Running) engine.Stop();
         if (stopRemote && coordinator != null) await coordinator.StopAsync();
     }
-    [RelayCommand] private void SkipCurrent() => engine.SkipCurrent();
-    [RelayCommand] private void ClearWaiting() => engine.ClearQueued();
+    [RelayCommand]
+    private async Task SkipCurrent()
+    {
+        if (engine.Current.Current != null)
+        {
+            engine.SkipCurrent();
+            return;
+        }
+        var remoteRunning = lastRemote?.Current;
+        if (remoteRunning != null && coordinator != null)
+        {
+            try { await coordinator.SkipJobAsync(remoteRunning.Id); }
+            catch (Exception ex) { ShowToast($"Could not skip remote job: {ex.Message}", 8000); }
+        }
+    }
+
+    [RelayCommand]
+    private async Task ClearWaiting()
+    {
+        engine.ClearQueued();
+        if (coordinator != null && (lastRemote?.QueuedCount ?? 0) > 0)
+        {
+            try { await coordinator.ClearWaitingAsync(); }
+            catch (Exception ex) { ShowToast($"Could not clear remote waiting queue: {ex.Message}", 8000); }
+        }
+    }
+
     [RelayCommand] private void ClearDeleted() => engine.ClearDeleted();
-    [RelayCommand] private void ClearFinished() => engine.ClearFinished();
+
+    [RelayCommand]
+    private async Task ClearFinished()
+    {
+        engine.ClearFinished();
+        if (coordinator != null && (lastRemote?.FinishedCount ?? 0) > 0)
+        {
+            try { await coordinator.ClearFinishedAsync(); }
+            catch (Exception ex) { ShowToast($"Could not clear remote finished queue: {ex.Message}", 8000); }
+        }
+    }
     [RelayCommand] private void GoToEncode() => main.ShowEncode();
 
     // --- Delete the original (new file checked) / replace an incomplete new file: always asked first ---
@@ -605,7 +661,25 @@ public partial class EncodeQueueViewModel : ObservableObject
 
     internal string NewShotPath(string id, int n) => engine.CheckShotPath(id, n);
 
-    internal void Remove(EncodeQueueRow row) => engine.Remove(row.Id);
+    internal bool IsRemoteItem(string id) =>
+        engine.Find(id) == null && lastRemote?.Items.Any(i => i.Id == id) == true;
+
+    internal void Remove(EncodeQueueRow row)
+    {
+        if (IsRemoteItem(row.Id) && coordinator != null)
+        {
+            _ = RemoveRemoteAsync(row.Id);
+            return;
+        }
+        engine.Remove(row.Id);
+    }
+
+    private async Task RemoveRemoteAsync(string id)
+    {
+        if (coordinator == null) return;
+        try { await coordinator.RemoveJobAsync(id); }
+        catch (Exception ex) { Dispatcher.UIThread.Post(() => ShowToast($"Could not remove remote job: {ex.Message}", 8000)); }
+    }
 
     /// <summary>Dragged in the waiting list: <paramref name="row"/> goes just before <paramref name="before"/> (null: to the end).</summary>
     public void MoveWaiting(EncodeQueueRow row, EncodeQueueRow? before)
@@ -613,7 +687,88 @@ public partial class EncodeQueueViewModel : ObservableObject
         if (ReferenceEquals(row, before)) return;
         engine.Move(row.Id, before?.Id);
     }
-    internal void Retry(EncodeQueueRow row) => engine.Retry(row.Id);
+
+    internal void Retry(EncodeQueueRow row)
+    {
+        if (IsRemoteItem(row.Id) && coordinator != null)
+        {
+            _ = RetryRemoteAsync(row.Id);
+            return;
+        }
+        engine.Retry(row.Id);
+    }
+
+    private async Task RetryRemoteAsync(string id)
+    {
+        if (coordinator == null) return;
+        try { await coordinator.RetryJobAsync(id); }
+        catch (Exception ex) { Dispatcher.UIThread.Post(() => ShowToast($"Could not retry remote job: {ex.Message}", 8000)); }
+    }
+
+    internal void SkipRow(EncodeQueueRow row)
+    {
+        if (IsRemoteItem(row.Id) && coordinator != null)
+        {
+            _ = SkipRemoteAsync(row.Id);
+            return;
+        }
+        engine.SkipCurrent();
+    }
+
+    private async Task SkipRemoteAsync(string id)
+    {
+        if (coordinator == null) return;
+        try { await coordinator.SkipJobAsync(id); }
+        catch (Exception ex) { Dispatcher.UIThread.Post(() => ShowToast($"Could not skip remote job: {ex.Message}", 8000)); }
+    }
+
+    internal void RequeueRow(EncodeQueueRow row)
+    {
+        if (!IsRemoteItem(row.Id) || coordinator == null) return;
+        _ = RequeueRemoteAsync(row.Id);
+    }
+
+    private async Task RequeueRemoteAsync(string id)
+    {
+        if (coordinator == null) return;
+        try { await coordinator.RequeueJobAsync(id); }
+        catch (Exception ex) { Dispatcher.UIThread.Post(() => ShowToast($"Could not re-queue remote job: {ex.Message}", 8000)); }
+    }
+
+    internal void PullToLocal(EncodeQueueRow row)
+    {
+        if (!IsRemoteItem(row.Id) || coordinator == null) return;
+        _ = PullToLocalAsync(row);
+    }
+
+    private async Task PullToLocalAsync(EncodeQueueRow row)
+    {
+        if (coordinator == null) return;
+        var remoteItem = lastRemote?.Items.FirstOrDefault(i => i.Id == row.Id);
+        if (remoteItem == null) return;
+        try
+        {
+            bool removed = await coordinator.RemoveJobAsync(row.Id);
+            if (!removed)
+            {
+                Dispatcher.UIThread.Post(() => ShowToast("Job is no longer waiting on the coordinator.", 6000));
+                return;
+            }
+            var cand = new EncodeCandidate
+            {
+                Id = remoteItem.VideoId,
+                Path = remoteItem.Path,
+                SizeBytes = remoteItem.SizeBytes,
+                DurationSeconds = remoteItem.DurationSeconds
+            };
+            engine.Enqueue(new[] { cand }, app.Settings.EncodeOrDefault());
+            Dispatcher.UIThread.Post(() => ShowToast($"Moved {row.FileName} back to local queue.", 5000));
+        }
+        catch (Exception ex)
+        {
+            Dispatcher.UIThread.Post(() => ShowToast($"Could not move job to local queue: {ex.Message}", 8000));
+        }
+    }
     internal async Task ShowFolder(string folder) { if (OpenFolder != null) await OpenFolder(folder); }
 }
 
@@ -637,7 +792,10 @@ public partial class EncodeQueueRow : ObservableObject
 
     [ObservableProperty] private string statusText = "";
     [ObservableProperty] private bool isExternal;
+    [ObservableProperty] private bool isRemoteWaiting;
     [ObservableProperty] private string workerBadge = "";
+    [ObservableProperty] private string serverName = "";
+    [ObservableProperty] private bool hasServerName;
     // While a waiting video is dragged: the card being moved (lifted)
     [ObservableProperty] private bool isDragged;
     [ObservableProperty] private string detail = "";
@@ -711,7 +869,10 @@ public partial class EncodeQueueRow : ObservableObject
     {
         StatusText = EncodeText.Status(i);
         IsExternal = i.IsExternal;
+        IsRemoteWaiting = i.Status == EncodeItemStatus.Queued && owner.IsRemoteItem(i.Id);
         WorkerBadge = i.IsExternal ? $"External · {i.WorkerName ?? i.WorkerId}" : "";
+        ServerName = i.IsExternal ? (i.WorkerName ?? i.WorkerId ?? "") : (i.IsFinished ? Environment.MachineName : "");
+        HasServerName = ServerName.Length > 0;
         Detail = i.Status == EncodeItemStatus.Running
             ? (externalPhase != null
                 ? $"{externalPhase} - {EncodeText.CurrentDetail(i)}"
@@ -789,40 +950,56 @@ public partial class EncodeQueueRow : ObservableObject
     [RelayCommand] private void PlayNew() => owner.Play(NewPath);
     [RelayCommand] private void Remove() => owner.Remove(this);
     [RelayCommand] private void Retry() => owner.Retry(this);
+    [RelayCommand] private void Skip() => owner.SkipRow(this);
+    [RelayCommand] private void Requeue() => owner.RequeueRow(this);
+    [RelayCommand] private void PullToLocal() => owner.PullToLocal(this);
     [RelayCommand] private Task ShowFolder() => owner.ShowFolder(Folder);
 }
 
 public sealed partial class WorkerEndpointOption : ObservableObject
 {
     private readonly Action<string, bool> onSelectionChanged;
+    private readonly Action<WorkerEndpointOption> onTogglePause;
 
     public string Id { get; }
     public bool IsLocal { get; }
+    public bool IsExternalOnline => !IsLocal && IsOnline;
 
     [ObservableProperty] private string name;
     [ObservableProperty] private bool isOnline;
+    [ObservableProperty] private bool isPaused;
     [ObservableProperty] private int busySlots;
     [ObservableProperty] private int concurrency;
     [ObservableProperty] private bool isSelected;
     [ObservableProperty] private string label = "";
+    [ObservableProperty] private string pauseLabel = "Drain";
 
-    public WorkerEndpointOption(string id, string name, bool isLocal, bool isSelected, Action<string, bool> onSelectionChanged)
+    public WorkerEndpointOption(string id, string name, bool isLocal, bool isSelected,
+        Action<string, bool> onSelectionChanged, Action<WorkerEndpointOption> onTogglePause)
     {
         Id = id;
         this.name = name;
         IsLocal = isLocal;
         this.isSelected = isSelected;
         this.onSelectionChanged = onSelectionChanged;
+        this.onTogglePause = onTogglePause;
     }
 
     partial void OnIsSelectedChanged(bool value) => onSelectionChanged(Id, value);
+    partial void OnIsOnlineChanged(bool value) => OnPropertyChanged(nameof(IsExternalOnline));
 
-    public void Update(string name, bool isOnline, int busySlots, int concurrency)
+    [RelayCommand] private void TogglePause() => onTogglePause(this);
+
+    public void Update(string name, bool isOnline, int busySlots, int concurrency, bool isPaused = false)
     {
         Name = name;
         IsOnline = isOnline;
+        IsPaused = isPaused;
         BusySlots = busySlots;
         Concurrency = concurrency;
-        Label = isOnline ? $"{name} ({busySlots}/{concurrency})" : $"{name} (offline)";
+        PauseLabel = isPaused ? "Resume" : "Drain";
+        Label = !isOnline ? $"{name} (offline)"
+            : isPaused ? $"{name} ({busySlots}/{concurrency}, paused)"
+            : $"{name} ({busySlots}/{concurrency})";
     }
 }
