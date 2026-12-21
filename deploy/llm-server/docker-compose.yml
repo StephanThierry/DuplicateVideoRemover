@@ -21,8 +21,8 @@ services:
       - DVR_SMB_PREFIX=${DVR_SMB_PREFIX:-/videos,/volume1/video}
     volumes:
       - dvr-worker-data:/data
-      # Mount your NAS video share on the host (e.g. /mnt/nas-video) and uncomment below:
-      # - /mnt/nas-video:/videos/video
+      # Dynamic autofs CIFS mounts for any \\nas.protek.dk\* share (:rslave propagates new mounts into the container):
+      - /mnt/nas:/videos:rslave
     deploy:
       resources:
         reservations:

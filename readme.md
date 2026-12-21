@@ -206,6 +206,50 @@ DVR_SMB_PREFIX=/videos,/volume1/video
 docker compose -f deploy/llm-server/docker-compose.yml up -d --build
 ```
 
+**1b. Streaming SMB access on Linux with `cifs-utils` + `autofs` (Synology NAS uses `vers=2.0`)**  
+To let `ffmpeg` stream/seek directly over the kernel CIFS mount (skipping the `SmbFileTransport` full-file download/upload fallback) for **any** share under `\\nas.protek.dk\*`:
+
+```bash
+sudo apt-get update && sudo apt-get install -y cifs-utils autofs
+sudo mkdir -p /etc/samba /etc/auto.master.d /mnt/nas
+
+sudo tee /etc/samba/nas.creds >/dev/null <<'EOF'
+username=<NAS_SMB_USER>
+password=<NAS_SMB_PASS>
+EOF
+sudo chmod 600 /etc/samba/nas.creds
+
+sudo tee /etc/auto.master.d/nas.autofs >/dev/null <<'EOF'
+/mnt/nas  /etc/auto.nas  --timeout=300 --ghost
+EOF
+
+# Note: Synology NAS requires vers=2.0 here (vers=3.0/3.1.1/2.1 fail with mount error 95: Dialect not supported)
+# uid=1654,gid=1654 matches the container's `app` user so ffmpeg can read and write directly.
+sudo tee /etc/auto.nas >/dev/null <<'EOF'
+#!/bin/sh
+echo "-fstype=cifs,credentials=/etc/samba/nas.creds,vers=2.0,uid=1654,gid=1654,file_mode=0664,dir_mode=0775 ://nas.protek.dk/$1"
+EOF
+sudo chmod +x /etc/auto.nas
+sudo systemctl restart autofs
+```
+
+In `deploy/llm-server/docker-compose.yml`, bind-mount `/mnt/nas:/videos:rslave` so dynamically mounted shares propagate into the running container, and add one prefix rule to `/data/pathmapping.json` inside the worker volume:
+
+```json
+{
+  "mappings": [
+    { "windows": "\\\\nas.protek.dk\\", "linux": "/videos/" }
+  ],
+  "synonyms": []
+}
+```
+
+Verify inside the container:
+
+```bash
+docker exec duplicate-video-remover-worker ls /videos/toshiba
+```
+
 **2. Standalone on a workstation (Windows / Linux / macOS, e.g. `msi`)**  
 To have a Desktop PC also accept 1 encode job in parallel alongside the Desktop UI:
 
