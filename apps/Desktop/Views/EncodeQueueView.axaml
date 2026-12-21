@@ -340,7 +340,7 @@
                   <StackPanel Spacing="10">
                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
                       <!-- One picture while there is no check to show (failed or skipped) -->
-                      <Border Background="{DynamicResource Frame}" CornerRadius="3" Padding="3" VerticalAlignment="Center" IsVisible="{Binding NoCheck}">
+                      <Border Background="{DynamicResource Frame}" CornerRadius="3" Padding="3" VerticalAlignment="Center" IsVisible="{Binding NoCheck}" Classes.gone="{Binding OriginalDeleted}">
                         <Image Classes="qshot" Source="{Binding Shot2}" Stretch="UniformToFill"/>
                       </Border>
                       <StackPanel Grid.Column="1" Grid.ColumnSpan="1" VerticalAlignment="Center" Spacing="2">
@@ -354,6 +354,15 @@
                         </Border>
                         <TextBlock Text="{Binding WhenText}" Classes="muted small" HorizontalAlignment="Right"/>
                         <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                          <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding NoCheck}" VerticalAlignment="Center">
+                            <Border Classes="deletedtag" IsVisible="{Binding OriginalDeleted}" VerticalAlignment="Center"><TextBlock Text="Deleted"/></Border>
+                            <Button Classes="icon tiny" Command="{Binding PlayOriginalCommand}" IsVisible="{Binding OriginalAvailable}" ToolTip.Tip="Play the original (opens the default player)">
+                              <Path Data="M3,1.5 L3,12.5 L12,7 Z" Fill="{Binding $parent[Button].Foreground}" Width="10" Height="10" Stretch="Uniform"/>
+                            </Button>
+                            <Button Classes="icon tiny del" Command="{Binding AskDeleteOriginalCommand}" IsVisible="{Binding CanDeleteOriginal}" ToolTip.Tip="Delete the original (to the Recycle Bin, asks first)">
+                              <Path Data="M6,19 C6,20.1 6.9,21 8,21 L16,21 C17.1,21 18,20.1 18,19 L18,7 L6,7 Z M19,4 L15.5,4 L14.5,3 L9.5,3 L8.5,4 L5,4 L5,6 L19,6 Z" Fill="{Binding $parent[Button].Foreground}" Width="12" Height="12" Stretch="Uniform"/>
+                            </Button>
+                          </StackPanel>
                           <Button Classes="small" Content="Try again" Command="{Binding RetryCommand}" IsVisible="{Binding CanRetry}"/>
                           <Button Classes="small" Content="Open folder" Command="{Binding ShowFolderCommand}"/>
                         </StackPanel>
