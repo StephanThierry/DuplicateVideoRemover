@@ -263,7 +263,7 @@
           <!-- Compact: a table, no pictures -->
           <DockPanel IsVisible="{Binding ShowWaitingCompact}">
             <Border DockPanel.Dock="Top" Background="{DynamicResource Table}" BorderBrush="{DynamicResource Rule}" BorderThickness="0,1,0,1" Padding="12,3">
-              <Grid ColumnDefinitions="14,2*,3*,70,90,64,84" ColumnSpacing="10">
+              <Grid ColumnDefinitions="14,2*,3*,70,90,64,160" ColumnSpacing="10">
                 <TextBlock Grid.Column="1" Text="Video" Classes="muted small" FontWeight="SemiBold"/>
                 <TextBlock Grid.Column="2" Text="Folder" Classes="muted small" FontWeight="SemiBold"/>
                 <TextBlock Grid.Column="3" Text="Length" Classes="muted small" FontWeight="SemiBold" HorizontalAlignment="Right"/>
@@ -275,7 +275,7 @@
                 <DataTemplate x:DataType="vm:EncodeQueueRow">
                   <Border Classes="qrow compact" Classes.dragged="{Binding IsDragged}">
                     <Panel>
-                    <Grid ColumnDefinitions="14,2*,3*,70,90,64,84" ColumnSpacing="10">
+                    <Grid ColumnDefinitions="14,2*,3*,70,90,64,160" ColumnSpacing="10">
                       <!-- Drag to change the order (see EncodeQueueView.axaml.cs) -->
                     <Border Classes="grip" PointerPressed="Grip_PointerPressed" PointerMoved="Grip_PointerMoved" PointerReleased="Grip_PointerReleased"
                             PointerCaptureLost="Grip_PointerCaptureLost" ToolTip.Tip="Drag up or down to change the order">

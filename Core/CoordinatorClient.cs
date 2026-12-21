@@ -126,6 +126,16 @@ namespace deepduplicates
             resp.EnsureSuccessStatusCode();
         }
 
+        public async Task<byte[]?> GetCheckShotAsync(string jobId, int index, CancellationToken ct = default)
+        {
+            try
+            {
+                using var resp = await http.GetAsync($"/api/workers/checkshot/{Uri.EscapeDataString(jobId)}/{index}", ct);
+                return resp.IsSuccessStatusCode ? await resp.Content.ReadAsByteArrayAsync(ct) : null;
+            }
+            catch { return null; }
+        }
+
         public void Dispose() => http.Dispose();
     }
 }

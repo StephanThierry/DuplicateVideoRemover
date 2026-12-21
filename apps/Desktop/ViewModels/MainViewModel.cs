@@ -26,6 +26,7 @@ public partial class MainViewModel : ObservableObject
         Settings = new SettingsViewModel(app);
         Encode = new EncodeViewModel(app, this);
         EncodeQueue = new EncodeQueueViewModel(app, this);
+        Encode.ConnectQueue(EncodeQueue);
         Files = new AllFilesViewModel(app, this);
         // Start where there is something to do
         SelectedTab = app.Session.Results.Groups.Count + app.Session.Results.Broken.Count > 0 ? ReviewTab : app.IsFirstRun ? SettingsTab : ScanTab;

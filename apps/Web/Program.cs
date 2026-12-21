@@ -230,6 +230,21 @@ workersApi.MapPost("/{workerId}/checkshot/{jobId}", async (string workerId, stri
     await req.Body.CopyToAsync(fs);
     return Results.Ok();
 });
+workersApi.MapPost("/{workerId}/checkshot/{jobId}/{index:int}", async (string workerId, string jobId, int index, HttpRequest req) =>
+{
+    if (string.IsNullOrWhiteSpace(jobId) || jobId.Contains("..") || index is < 1 or > 3) return Results.BadRequest();
+    Directory.CreateDirectory(controller.Encoder.ChecksFolder);
+    string shotPath = EncodeChecker.ShotPath(controller.Encoder.ChecksFolder, jobId, index);
+    await using var fs = File.Create(shotPath);
+    await req.Body.CopyToAsync(fs);
+    return Results.Ok();
+});
+workersApi.MapGet("/checkshot/{jobId}/{index:int}", (string jobId, int index) =>
+{
+    if (string.IsNullOrWhiteSpace(jobId) || jobId.Contains("..") || index is < 1 or > 3) return Results.BadRequest();
+    string shotPath = controller.Encoder.CheckShotPath(jobId, index);
+    return File.Exists(shotPath) ? Results.File(shotPath, "image/png") : Results.NotFound();
+});
 
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 

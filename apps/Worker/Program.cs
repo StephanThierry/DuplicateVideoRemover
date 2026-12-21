@@ -348,15 +348,29 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
             var chk = await checker.CheckAsync(ffmpegPath, localDst, job.DurationSeconds, tempChecksDir, job.JobId, ct);
             checkOk = chk.Valid;
             checkMsg = chk.Valid ? chk.Summary : chk.Problem;
-            string shot = EncodeChecker.ShotPath(tempChecksDir, job.JobId, 1);
-            if (File.Exists(shot))
+            for (int n = 1; n <= 3; n++)
             {
-                await using var fs = File.OpenRead(shot);
-                using var content = new StreamContent(fs);
-                content.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
-                var up = await http.PostAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/checkshot/{Uri.EscapeDataString(job.JobId)}", content, ct);
-                hasShots = up.IsSuccessStatusCode;
-                TryDelete(shot);
+                string shot = EncodeChecker.ShotPath(tempChecksDir, job.JobId, n);
+                if (!File.Exists(shot)) continue;
+                try
+                {
+                    await using var fs = File.OpenRead(shot);
+                    using var content = new StreamContent(fs);
+                    content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+                    var up = await http.PostAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/checkshot/{Uri.EscapeDataString(job.JobId)}/{n}", content, ct);
+                    if (n == 1 && !up.IsSuccessStatusCode)
+                    {
+                        fs.Position = 0;
+                        using var legacy = new StreamContent(fs);
+                        legacy.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+                        up = await http.PostAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/checkshot/{Uri.EscapeDataString(job.JobId)}", legacy, ct);
+                    }
+                    hasShots |= up.IsSuccessStatusCode;
+                }
+                finally
+                {
+                    TryDelete(shot);
+                }
             }
         }
         catch { /* check is best-effort */ }

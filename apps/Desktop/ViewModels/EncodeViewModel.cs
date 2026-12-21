@@ -103,11 +103,25 @@ public partial class EncodeViewModel : ObservableObject
         };
     }
 
-    /// <summary>Marks the rows that are in the queue (waiting, running or done). Only when the queue's membership changed.</summary>
+    private EncodeQueueViewModel? queue;
+
+    public void ConnectQueue(EncodeQueueViewModel q)
+    {
+        queue = q;
+        q.QueueChanged += () =>
+        {
+            if (System.Threading.Interlocked.Exchange(ref queueRefreshQueued, 1) == 1) return;
+            Dispatcher.UIThread.Post(() => { System.Threading.Volatile.Write(ref queueRefreshQueued, 0); RefreshQueue(); });
+        };
+        RefreshQueue(force: true);
+    }
+
+    /// <summary>Marks the rows that are in the queue (waiting, running or done, local or external). Only when the queue's membership changed.</summary>
     private void RefreshQueue(bool force = false)
     {
-        var p = app.Encoder.Current;
-        string signature = $"{p.Items.Count}|{p.QueuedCount}|{p.Current?.Id}|{p.DoneCount}|{p.AlreadyEncodedCount}|{p.Items.Count(i => i.OriginalDeleted)}|{p.Items.Count(i => i.NewDeleted)}";
+        var p = queue?.CurrentSnapshot ?? app.Encoder.Current;
+        string runningIds = string.Join(",", p.RunningItems.Select(i => i.Id));
+        string signature = $"{p.Items.Count}|{p.QueuedCount}|{runningIds}|{p.DoneCount}|{p.AlreadyEncodedCount}|{p.Items.Count(i => i.OriginalDeleted)}|{p.Items.Count(i => i.NewDeleted)}";
         if (!force && signature == queueSignature) return;
         queueSignature = signature;
         var map = p.StatusByPath();
@@ -116,9 +130,9 @@ public partial class EncodeViewModel : ObservableObject
         var deleted = p.Items.Where(i => i.OriginalDeleted).Select(i => i.Path).ToHashSet(EncodeProgress.PathComparer);
         bool removed = deleted.Count > 0 && all.RemoveAll(r => deleted.Contains(r.Candidate.Path)) > 0;
         foreach (var r in all) changed |= r.SetQueueState(map.TryGetValue(r.Candidate.Path, out var st) ? st : null);
-        int waiting = p.QueuedCount, running = p.Current != null ? 1 : 0, done = p.DoneCount;
+        int waiting = p.QueuedCount, running = p.RunningItems.Count, done = p.DoneCount;
         HasQueueSummary = waiting + running + done > 0;
-        QueueSummary = "Encode queue: " + string.Join(", ", new[] { running > 0 ? "1 encoding" : null, waiting > 0 ? $"{waiting:N0} waiting" : null, done > 0 ? $"{done:N0} done" : null }.Where(x => x != null)) + ".";
+        QueueSummary = "Encode queue: " + string.Join(", ", new[] { running > 0 ? $"{running:N0} encoding" : null, waiting > 0 ? $"{waiting:N0} waiting" : null, done > 0 ? $"{done:N0} done" : null }.Where(x => x != null)) + ".";
         if (removed || (changed && HideQueued)) Filter();
         else if (changed)
         {

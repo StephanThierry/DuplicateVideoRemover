@@ -38,7 +38,11 @@ public partial class EncodeQueueViewModel : ObservableObject
     private bool showingRemote;
     private bool hybridActive;
     private bool dispatchingExternal;
+    private bool pullingForLocal;
     private EncodeProgress? lastRemote;
+    private EncodeProgress? lastSnapshot;
+    public EncodeProgress CurrentSnapshot => lastSnapshot ?? engine.Current;
+    public event Action? QueueChanged;
     private IReadOnlyList<WorkerStatusInfo> remoteWorkers = Array.Empty<WorkerStatusInfo>();
 
     /// <summary>Set by the view: opens a folder in the file manager.</summary>
@@ -172,14 +176,20 @@ public partial class EncodeQueueViewModel : ObservableObject
                                 showingRemote = false;
                                 Apply(MergeLocalAndRemote(engine.Current, remote), remoteWorkers);
                                 if (shouldDispatch)
+                                {
                                     _ = DispatchAvailableToExternalAsync(reserveForLocal: false);
+                                    _ = PullOneRemoteForLocalIfIdleAsync();
+                                }
                             }
                             else if (engine.Current.Items.Count > 0 || remote.Items.Count == 0)
                             {
                                 showingRemote = false;
                                 Apply(engine.Current, remoteWorkers);
                                 if (shouldDispatch)
+                                {
                                     _ = DispatchAvailableToExternalAsync(reserveForLocal: false);
+                                    _ = PullOneRemoteForLocalIfIdleAsync();
+                                }
                             }
                             else
                             {
@@ -282,8 +292,45 @@ public partial class EncodeQueueViewModel : ObservableObject
         }
     }
 
+    private async Task PullOneRemoteForLocalIfIdleAsync()
+    {
+        if (coordinator == null || pullingForLocal) return;
+        bool useLocal = WorkerEndpoints.Any(w => w.IsLocal && w.IsSelected);
+        if (!useLocal || engine.Current.Running || engine.Current.QueuedCount > 0) return;
+
+        var remoteQueued = lastRemote?.Items.Where(i => i.Status == EncodeItemStatus.Queued).ToList();
+        if (remoteQueued == null || remoteQueued.Count == 0) return;
+
+        var target = remoteQueued.FirstOrDefault(i => System.IO.File.Exists(PathMapper.ToLocal(i.Path))) ?? remoteQueued[0];
+        pullingForLocal = true;
+        try
+        {
+            bool removed = await coordinator.RemoveJobAsync(target.Id);
+            if (!removed) return;
+            var cand = new EncodeCandidate
+            {
+                Id = target.VideoId,
+                Path = target.Path,
+                SizeBytes = target.SizeBytes,
+                DurationSeconds = target.DurationSeconds
+            };
+            engine.Enqueue(new[] { cand }, app.Settings.EncodeOrDefault());
+            engine.Start();
+            Dispatcher.UIThread.Post(() => ShowToast($"Picked up {System.IO.Path.GetFileName(target.Path)} locally.", 5000));
+        }
+        catch (Exception ex)
+        {
+            Dispatcher.UIThread.Post(() => ShowToast($"Could not pull remote job to local: {ex.Message}", 8000));
+        }
+        finally
+        {
+            pullingForLocal = false;
+        }
+    }
+
     private void Apply(EncodeProgress p, IReadOnlyList<WorkerStatusInfo>? workersOverride = null)
     {
+        lastSnapshot = p;
         var items = p.Items;
         lastItems = items;
         var workerPhases = ExtractWorkerPhases(lastRemote?.Log);
@@ -333,6 +380,7 @@ public partial class EncodeQueueViewModel : ObservableObject
 
         string key = p.Log.Count + "|" + (p.Log.Count > 0 ? p.Log[^1] : "");
         if (key != logKey) { logKey = key; Log = string.Join("\n", p.Log); }
+        QueueChanged?.Invoke();
     }
 
     private static Dictionary<string, string> ExtractWorkerPhases(IReadOnlyList<string>? log)
@@ -472,11 +520,12 @@ public partial class EncodeQueueViewModel : ObservableObject
 
     private void UpdateCanStart()
     {
+        bool hasAnyQueued = engine.Current.QueuedCount > 0 || (lastRemote?.QueuedCount ?? 0) > 0;
         bool localCanStart = WorkerEndpoints.Any(w => w.IsLocal && w.IsSelected)
-            && !engine.Current.Running && engine.Current.QueuedCount > 0;
+            && !engine.Current.Running && hasAnyQueued;
         bool externalCanStart = coordinator != null
             && WorkerEndpoints.Any(w => !w.IsLocal && w.IsSelected && w.IsOnline && w.BusySlots < w.Concurrency)
-            && (engine.Current.QueuedCount > 0 || (lastRemote?.QueuedCount ?? 0) > 0);
+            && hasAnyQueued;
         CanStart = (!IsRunning && HasWaiting) || localCanStart || externalCanStart;
     }
 
@@ -489,6 +538,13 @@ public partial class EncodeQueueViewModel : ObservableObject
         if (!useLocal && !useExternal)
         {
             Report(new("Select at least one online worker endpoint before starting.", ""));
+            return;
+        }
+
+        if (useLocal && !engine.Current.Running && engine.Current.QueuedCount == 0 && (lastRemote?.QueuedCount ?? 0) > 0)
+        {
+            hybridActive = useExternal;
+            await PullOneRemoteForLocalIfIdleAsync();
             return;
         }
 
@@ -723,6 +779,23 @@ public partial class EncodeQueueViewModel : ObservableObject
     }
 
     internal string NewShotPath(string id, int n) => engine.CheckShotPath(id, n);
+
+    internal bool CanFetchRemoteShot(string id) => coordinator != null && IsRemoteItem(id);
+
+    internal async Task<bool> DownloadRemoteCheckShotAsync(string id, int n)
+    {
+        if (coordinator == null) return false;
+        var bytes = await coordinator.GetCheckShotAsync(id, n);
+        if (bytes == null || bytes.Length == 0) return false;
+        try
+        {
+            string dest = engine.CheckShotPath(id, n);
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dest)!);
+            await System.IO.File.WriteAllBytesAsync(dest, bytes);
+            return true;
+        }
+        catch { return false; }
+    }
 
     internal bool IsRemoteItem(string id) =>
         engine.Find(id) == null && lastRemote?.Items.Any(i => i.Id == id) == true;
@@ -988,6 +1061,8 @@ public partial class EncodeQueueRow : ObservableObject
         OnPropertyChanged(nameof(NoCheck));
     }
 
+    private bool remoteShotsFetching;
+
     // The new file's pictures were made when the check ran: load them again only when it ran again
     private void LoadNewShots(EncodeItemInfo i)
     {
@@ -1002,6 +1077,40 @@ public partial class EncodeQueueRow : ObservableObject
             return Shots.Load(owner.NewShotPath(Id, n), VideoShapes.Of(VideoId));
         }
         NewShot1 = Load(1); NewShot2 = Load(2); NewShot3 = Load(3);
+        if (key.Length > 0 && (NewShot1 == null || NewShot2 == null || NewShot3 == null)
+            && !remoteShotsFetching && owner.CanFetchRemoteShot(Id))
+        {
+            remoteShotsFetching = true;
+            _ = FetchRemoteShotsAsync(key);
+        }
+    }
+
+    private async Task FetchRemoteShotsAsync(string expectedKey)
+    {
+        try
+        {
+            bool any = false;
+            for (int n = 1; n <= 3; n++)
+            {
+                if (!System.IO.File.Exists(owner.NewShotPath(Id, n)))
+                    any |= await owner.DownloadRemoteCheckShotAsync(Id, n);
+            }
+            if (any)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (newShotsKey != expectedKey) return;
+                    var shape = VideoShapes.Of(VideoId);
+                    NewShot1 ??= Shots.Load(owner.NewShotPath(Id, 1), shape);
+                    NewShot2 ??= Shots.Load(owner.NewShotPath(Id, 2), shape);
+                    NewShot3 ??= Shots.Load(owner.NewShotPath(Id, 3), shape);
+                });
+            }
+        }
+        finally
+        {
+            remoteShotsFetching = false;
+        }
     }
 
     [RelayCommand] private void AskDeleteWaiting() => owner.AskDeleteWaiting(this);
