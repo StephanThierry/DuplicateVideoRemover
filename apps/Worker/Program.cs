@@ -54,7 +54,9 @@ using var http = new HttpClient { BaseAddress = new Uri(serverUrl), Timeout = Ti
 if (!string.IsNullOrWhiteSpace(token))
     http.DefaultRequestHeaders.Add("X-Dvr-Token", token);
 
-bool nativeSmb = OperatingSystem.IsWindows() || !smbConfig.HasDefaultShare;
+bool nativeSmb = OperatingSystem.IsWindows()
+    || !smbConfig.HasDefaultShare
+    || PathMapper.Mappings.Any(m => !string.IsNullOrWhiteSpace(m.Linux) && Directory.Exists(m.Linux));
 var regReq = new WorkerRegistrationRequest(workerId, workerName, Environment.OSVersion.Platform.ToString(), concurrency, encoders, nativeSmb);
 
 using var cts = new CancellationTokenSource();
@@ -226,8 +228,33 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
         foreach (var a in argsList) proc.StartInfo.ArgumentList.Add(a);
 
         double lastFraction = 0, lastFps = 0, lastSpeed = 0;
+        long lastPartBytes = 0;
+        string? hbStage = null;
         var tail = new Queue<string>();
-        var lastHb = DateTime.UtcNow;
+
+        using var jobHbCts = CancellationTokenSource.CreateLinkedTokenSource(jobCt);
+        var jobHbTask = Task.Run(async () =>
+        {
+            while (!jobHbCts.IsCancellationRequested)
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(5), jobHbCts.Token);
+                }
+                catch (OperationCanceledException) { break; }
+
+                long bytes = Volatile.Read(ref lastPartBytes);
+                double frac = Volatile.Read(ref lastFraction);
+                double fpsVal = Volatile.Read(ref lastFps);
+                double spdVal = Volatile.Read(ref lastSpeed);
+                string? stage = Volatile.Read(ref hbStage);
+                if (await SendHeartbeatAndCheckCancelAsync(job.JobId, frac, fpsVal, spdVal, bytes, stage, jobHbCts.Token))
+                {
+                    jobCts.Cancel();
+                    break;
+                }
+            }
+        });
 
         proc.Start();
         var stderrTask = Task.Run(async () =>
@@ -251,22 +278,14 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
                 var k = line[..eq];
                 var v = line[(eq + 1)..];
                 if (k == "out_time_us" && long.TryParse(v, out var us) && job.DurationSeconds > 0)
-                    lastFraction = Math.Clamp(us / 1_000_000.0 / job.DurationSeconds, 0, 0.999);
-                else if (k == "fps" && double.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var fps))
-                    lastFps = fps;
-                else if (k == "speed" && v.EndsWith("x") && double.TryParse(v[..^1], System.Globalization.CultureInfo.InvariantCulture, out var spd))
-                    lastSpeed = spd;
-
-                if (DateTime.UtcNow - lastHb >= TimeSpan.FromSeconds(3))
                 {
-                    lastHb = DateTime.UtcNow;
-                    long partBytes = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
-                    if (await SendHeartbeatAndCheckCancelAsync(job.JobId, lastFraction, lastFps, lastSpeed, partBytes, null, jobCt))
-                    {
-                        jobCts.Cancel();
-                        break;
-                    }
+                    Volatile.Write(ref lastFraction, Math.Clamp(us / 1_000_000.0 / job.DurationSeconds, 0, 0.999));
+                    try { if (File.Exists(partPath)) Volatile.Write(ref lastPartBytes, new FileInfo(partPath).Length); } catch { }
                 }
+                else if (k == "fps" && double.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var fps))
+                    Volatile.Write(ref lastFps, fps);
+                else if (k == "speed" && v.EndsWith("x") && double.TryParse(v[..^1], System.Globalization.CultureInfo.InvariantCulture, out var spd))
+                    Volatile.Write(ref lastSpeed, spd);
             }
 
             if (!jobCt.IsCancellationRequested)
@@ -279,6 +298,8 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
 
         if (jobCt.IsCancellationRequested && !ct.IsCancellationRequested)
         {
+            jobHbCts.Cancel();
+            try { await jobHbTask; } catch { }
             try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
             TryDelete(partPath);
             if (tempSmbDir != null) TryDeleteDir(tempSmbDir);
@@ -290,6 +311,8 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
 
         if (proc.ExitCode != 0 || !File.Exists(partPath))
         {
+            jobHbCts.Cancel();
+            try { await jobHbTask; } catch { }
             TryDelete(partPath);
             if (tempSmbDir != null) TryDeleteDir(tempSmbDir);
             string errMsg;
@@ -299,8 +322,10 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
             continue;
         }
 
+        Volatile.Write(ref hbStage, "Checking output...");
         File.Move(partPath, localDst, overwrite: true);
         long outBytes = new FileInfo(localDst).Length;
+        Volatile.Write(ref lastPartBytes, outBytes);
 
         bool checkOk = true;
         string checkMsg = "Encoded by external worker";
@@ -322,6 +347,11 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
             }
         }
         catch { /* check is best-effort */ }
+        finally
+        {
+            jobHbCts.Cancel();
+            try { await jobHbTask; } catch { }
+        }
 
         if (smbDst != null)
         {
@@ -362,7 +392,12 @@ async Task<bool> SendHeartbeatAndCheckCancelAsync(string jobId, double fraction,
     {
         using var resp = await http.PostAsJsonAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/heartbeat",
             new WorkerHeartbeatRequest(jobId, fraction, fps, speed, outputBytes, logLine), ct);
-        if (resp.StatusCode == HttpStatusCode.NotFound) return false;
+        if (resp.StatusCode == HttpStatusCode.NotFound)
+        {
+            Console.WriteLine("Coordinator did not recognize worker during heartbeat; re-registering...");
+            await RegisterAsync(logOnSuccess: true, ct);
+            return false;
+        }
         if (resp.IsSuccessStatusCode)
         {
             var body = await resp.Content.ReadFromJsonAsync<WorkerHeartbeatResponse>(cancellationToken: ct);
@@ -417,8 +452,22 @@ async Task RunWithHeartbeatAsync(string jobId, string logLine, Func<Action<long,
 async Task CompleteAsync(string jobId, EncodeItemStatus status, string outPath, long outBytes,
     string msg, string check, bool checkOk, bool hasShots, CancellationToken ct)
 {
-    await http.PostAsJsonAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/complete",
-        new WorkerCompleteRequest(jobId, status, outPath, outBytes, msg, check, checkOk, hasShots), ct);
+    var req = new WorkerCompleteRequest(jobId, status, outPath, outBytes, msg, check, checkOk, hasShots);
+    for (int attempt = 1; attempt <= 3; attempt++)
+    {
+        try
+        {
+            using var resp = await http.PostAsJsonAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/complete", req, ct);
+            if (resp.IsSuccessStatusCode) return;
+            Console.Error.WriteLine($"CompleteAsync attempt {attempt}/3 failed: HTTP {(int)resp.StatusCode}");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.Error.WriteLine($"CompleteAsync attempt {attempt}/3 error: {ex.Message}");
+        }
+        if (attempt < 3)
+            await Task.Delay(TimeSpan.FromSeconds(2 * attempt), ct);
+    }
 }
 
 static bool IsInternalHost(string host)

@@ -51,8 +51,8 @@ namespace deepduplicates
 
     public sealed partial class EncodeEngine
     {
-        private static readonly TimeSpan WorkerLeaseDuration = TimeSpan.FromSeconds(60);
-        private static readonly TimeSpan WorkerOnlineTimeout = TimeSpan.FromSeconds(90);
+        private static readonly TimeSpan WorkerLeaseDuration = TimeSpan.FromSeconds(180);
+        private static readonly TimeSpan WorkerOnlineTimeout = TimeSpan.FromSeconds(240);
 
         private sealed class RegisteredWorker
         {
