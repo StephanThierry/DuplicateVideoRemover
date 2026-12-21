@@ -158,9 +158,11 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
 
         string localSrc = PathMapper.ToLocal(job.Path);
         string localDst = PathMapper.ToLocal(job.OutputPath);
+        string finalDst = localDst;
         SmbLocation? smbSrc = null;
         SmbLocation? smbDst = null;
         string? tempSmbDir = null;
+        string? tempStageDir = null;
         using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var jobCt = jobCts.Token;
 
@@ -204,8 +206,17 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
             }
         }
 
+        if (tempSmbDir == null)
+        {
+            // Stage ffmpeg output locally so -movflags +faststart and EncodeChecker run on local SSD
+            // instead of rewriting the full file over CIFS; publish sequentially to finalDst afterwards.
+            tempStageDir = Path.Combine(Path.GetTempPath(), "dvr-worker-stage", job.JobId);
+            Directory.CreateDirectory(tempStageDir);
+            localDst = Path.Combine(tempStageDir, "out" + Path.GetExtension(job.OutputPath));
+        }
+
         string partPath = EncodePlanner.PartPath(localDst);
-        Console.WriteLine($"[slot {slot}] Encoding {Path.GetFileName(localSrc)} -> {localDst}");
+        Console.WriteLine($"[slot {slot}] Encoding {Path.GetFileName(localSrc)} -> {finalDst} (staged locally)");
         try
         {
             await http.PostAsJsonAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/heartbeat",
@@ -303,6 +314,7 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
             try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
             TryDelete(partPath);
             if (tempSmbDir != null) TryDeleteDir(tempSmbDir);
+            if (tempStageDir != null) TryDeleteDir(tempStageDir);
             Console.WriteLine($"[slot {slot}] Cancelled by coordinator: {job.JobId}");
             continue;
         }
@@ -315,6 +327,7 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
             try { await jobHbTask; } catch { }
             TryDelete(partPath);
             if (tempSmbDir != null) TryDeleteDir(tempSmbDir);
+            if (tempStageDir != null) TryDeleteDir(tempStageDir);
             string errMsg;
             lock (tail) errMsg = string.Join(" | ", tail.TakeLast(3));
             await CompleteAsync(job.JobId, EncodeItemStatus.Failed, job.OutputPath, 0,
@@ -349,8 +362,47 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
         catch { /* check is best-effort */ }
         finally
         {
-            jobHbCts.Cancel();
-            try { await jobHbTask; } catch { }
+            if (tempStageDir == null)
+            {
+                jobHbCts.Cancel();
+                try { await jobHbTask; } catch { }
+            }
+        }
+
+        if (tempStageDir != null)
+        {
+            string remotePart = finalDst + ".dvrpart";
+            try
+            {
+                Volatile.Write(ref hbStage, "Publishing to share...");
+                Console.WriteLine($"[slot {slot}] Publishing staged output -> {finalDst}");
+                Directory.CreateDirectory(Path.GetDirectoryName(finalDst)!);
+                await using (var srcStream = new FileStream(localDst, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, useAsync: true))
+                await using (var dstStream = new FileStream(remotePart, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024, useAsync: true))
+                {
+                    await srcStream.CopyToAsync(dstStream, 1024 * 1024, jobCt);
+                }
+                File.Move(remotePart, finalDst, overwrite: true);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                TryDelete(remotePart);
+                Console.WriteLine($"[slot {slot}] Cancelled while publishing: {job.JobId}");
+                continue;
+            }
+            catch (Exception ex)
+            {
+                TryDelete(remotePart);
+                await CompleteAsync(job.JobId, EncodeItemStatus.Failed, job.OutputPath, 0,
+                    $"Publish to share failed: {ex.Message}", checkMsg, checkOk, hasShots, ct);
+                continue;
+            }
+            finally
+            {
+                jobHbCts.Cancel();
+                try { await jobHbTask; } catch { }
+                TryDeleteDir(tempStageDir);
+            }
         }
 
         if (smbDst != null)

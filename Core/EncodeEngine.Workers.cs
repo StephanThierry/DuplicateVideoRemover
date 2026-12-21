@@ -51,8 +51,8 @@ namespace deepduplicates
 
     public sealed partial class EncodeEngine
     {
-        private static readonly TimeSpan WorkerLeaseDuration = TimeSpan.FromSeconds(180);
-        private static readonly TimeSpan WorkerOnlineTimeout = TimeSpan.FromSeconds(240);
+        private static readonly TimeSpan WorkerLeaseDuration = TimeSpan.FromSeconds(60);
+        private static readonly TimeSpan WorkerOnlineTimeout = TimeSpan.FromSeconds(90);
 
         private sealed class RegisteredWorker
         {
@@ -299,7 +299,29 @@ namespace deepduplicates
                         }
                         else
                         {
-                            cancel = true;
+                            // Soft lease reclaim: if the lease expired and no other worker took the job,
+                            // let the live worker reclaim it instead of throwing away completed work.
+                            var stale = !halted ? items.FirstOrDefault(i => i.Id == hb.JobId &&
+                                i.Status == EncodeItemStatus.Queued &&
+                                string.IsNullOrEmpty(i.WorkerId)) : null;
+                            if (stale != null && w != null)
+                            {
+                                stale.Status = EncodeItemStatus.Running;
+                                stale.WorkerId = w.WorkerId;
+                                stale.WorkerName = w.Name;
+                                stale.StartedUtc ??= now;
+                                stale.Fraction = Math.Clamp(hb.Fraction, 0, 1);
+                                stale.Fps = Math.Max(0, hb.Fps);
+                                stale.Speed = Math.Max(0, hb.Speed);
+                                stale.OutputBytes = Math.Max(0, hb.OutputBytes);
+                                stale.LeaseExpiresUtc = now.Add(WorkerLeaseDuration);
+                                AddLog($"Lease reclaimed by {w.Name}: {Path.GetFileName(stale.Path)}");
+                                publish = true;
+                            }
+                            else
+                            {
+                                cancel = true;
+                            }
                         }
                     }
                 }
