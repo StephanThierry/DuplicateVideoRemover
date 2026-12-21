@@ -100,7 +100,7 @@ public static class SmbFileTransport
 
             try
             {
-                int chunkSize = Math.Min(65536, Math.Max(4096, (int)client.MaxReadSize));
+                int chunkSize = Math.Min(1024 * 1024, Math.Max(4096, (int)client.MaxReadSize));
                 long offset = 0;
                 using var fs = File.Create(localPath);
                 while (true)
@@ -145,7 +145,7 @@ public static class SmbFileTransport
 
             try
             {
-                int chunkSize = Math.Min(65536, Math.Max(4096, (int)client.MaxWriteSize));
+                int chunkSize = Math.Min(1024 * 1024, Math.Max(4096, (int)client.MaxWriteSize));
                 byte[] buffer = new byte[chunkSize];
                 long offset = 0;
                 using var fs = File.OpenRead(localPath);

@@ -36,6 +36,9 @@ public partial class EncodeQueueViewModel : ObservableObject
     private const string LocalEndpointId = "local";
     private CoordinatorClient? coordinator;
     private bool showingRemote;
+    private bool hybridActive;
+    private bool dispatchingExternal;
+    private EncodeProgress? lastRemote;
     private IReadOnlyList<WorkerStatusInfo> remoteWorkers = Array.Empty<WorkerStatusInfo>();
 
     /// <summary>Set by the view: opens a folder in the file manager.</summary>
@@ -131,7 +134,17 @@ public partial class EncodeQueueViewModel : ObservableObject
         engine.ProgressChanged += _ =>
         {
             if (Interlocked.Exchange(ref applyQueued, 1) == 1) return;
-            Dispatcher.UIThread.Post(() => { Volatile.Write(ref applyQueued, 0); if (!showingRemote) Apply(engine.Current, remoteWorkers); });
+            Dispatcher.UIThread.Post(() =>
+            {
+                Volatile.Write(ref applyQueued, 0);
+                if (!showingRemote)
+                {
+                    var snapshot = lastRemote != null && lastRemote.Items.Count > 0
+                        ? MergeLocalAndRemote(engine.Current, lastRemote)
+                        : engine.Current;
+                    Apply(snapshot, remoteWorkers);
+                }
+            });
         };
         Apply(engine.Current);
         _ = StartCoordinatorPollingAsync();
@@ -151,11 +164,21 @@ public partial class EncodeQueueViewModel : ObservableObject
                     if (remote != null)
                         Dispatcher.UIThread.Post(() =>
                         {
+                            lastRemote = remote;
                             remoteWorkers = remote.Workers;
-                            if (remote.Items.Count == 0 && engine.Current.Items.Count > 0)
+                            if (engine.Current.Items.Count > 0 && remote.Items.Count > 0)
+                            {
+                                showingRemote = false;
+                                Apply(MergeLocalAndRemote(engine.Current, remote), remoteWorkers);
+                                if (hybridActive)
+                                    _ = DispatchAvailableToExternalAsync(reserveForLocal: false);
+                            }
+                            else if (engine.Current.Items.Count > 0 || remote.Items.Count == 0)
                             {
                                 showingRemote = false;
                                 Apply(engine.Current, remoteWorkers);
+                                if (hybridActive)
+                                    _ = DispatchAvailableToExternalAsync(reserveForLocal: false);
                             }
                             else
                             {
@@ -169,6 +192,63 @@ public partial class EncodeQueueViewModel : ObservableObject
             }
         }
         catch { }
+    }
+
+    private static EncodeProgress MergeLocalAndRemote(EncodeProgress local, EncodeProgress remote)
+    {
+        var seenPaths = new HashSet<string>(local.Items.Select(i => i.Path), EncodeProgress.PathComparer);
+        var combined = local.Items.ToList();
+        foreach (var r in remote.Items)
+        {
+            if (seenPaths.Add(r.Path))
+                combined.Add(r);
+        }
+        return local with
+        {
+            Items = combined,
+            Workers = remote.Workers,
+            Running = local.Running || remote.Running
+        };
+    }
+
+    private async Task DispatchAvailableToExternalAsync(bool reserveForLocal)
+    {
+        if (coordinator == null || !hybridActive || dispatchingExternal) return;
+
+        var selectedExternal = WorkerEndpoints.Where(w => !w.IsLocal && w.IsSelected && w.IsOnline).ToList();
+        if (selectedExternal.Count == 0) return;
+
+        int remoteQueued = lastRemote?.QueuedCount ?? 0;
+        int freeSlots = selectedExternal.Sum(w => Math.Max(0, w.Concurrency - w.BusySlots)) - remoteQueued;
+        if (freeSlots <= 0) return;
+
+        var queued = engine.Current.Items.Where(i => i.Status == EncodeItemStatus.Queued).ToList();
+        if (reserveForLocal && queued.Count > 0) queued.RemoveAt(0);
+        var batch = queued.Take(freeSlots).ToList();
+        if (batch.Count == 0) return;
+
+        dispatchingExternal = true;
+        try
+        {
+            var cands = batch.Select(i => new EncodeCandidate
+            {
+                Id = i.VideoId,
+                Path = i.Path,
+                SizeBytes = i.SizeBytes,
+                DurationSeconds = i.DurationSeconds
+            }).ToList();
+            await coordinator.EnqueueAsync(cands, app.Settings.EncodeOrDefault(), start: true);
+            foreach (var item in batch)
+                engine.Remove(item.Id);
+        }
+        catch (Exception ex)
+        {
+            Dispatcher.UIThread.Post(() => Report(new($"Could not send job to external worker: {ex.Message}", "")));
+        }
+        finally
+        {
+            dispatchingExternal = false;
+        }
     }
 
     private void Apply(EncodeProgress p, IReadOnlyList<WorkerStatusInfo>? workersOverride = null)
@@ -321,18 +401,21 @@ public partial class EncodeQueueViewModel : ObservableObject
 
         if (showingRemote && coordinator != null)
         {
+            hybridActive = false;
             await coordinator.StartAsync();
             return;
         }
 
         if (useLocal && !useExternal)
         {
+            hybridActive = false;
             engine.Start();
             return;
         }
 
         if (!useLocal && useExternal && coordinator != null)
         {
+            hybridActive = false;
             var localQueued = engine.Current.Items.Where(i => i.Status == EncodeItemStatus.Queued).ToList();
             if (localQueued.Count > 0)
             {
@@ -353,16 +436,20 @@ public partial class EncodeQueueViewModel : ObservableObject
             return;
         }
 
-        // Both local and external selected while queue is local: start locally and note how to share across both
-        engine.Start();
-        Report(new("", "Started encoding on this PC. To share this queue with external workers, run apps/Worker locally against the coordinator."));
+        // Both local and external selected: run locally and feed free external slots from the same queue
+        hybridActive = true;
+        bool wasRunning = engine.Current.Running;
+        if (!wasRunning) engine.Start();
+        await DispatchAvailableToExternalAsync(reserveForLocal: !wasRunning);
     }
 
     [RelayCommand]
     private async Task Stop()
     {
-        if (showingRemote && coordinator != null) { await coordinator.StopAsync(); return; }
-        engine.Stop();
+        bool stopRemote = showingRemote || hybridActive || (lastRemote?.Running ?? false);
+        hybridActive = false;
+        if (engine.Current.Running) engine.Stop();
+        if (stopRemote && coordinator != null) await coordinator.StopAsync();
     }
     [RelayCommand] private void SkipCurrent() => engine.SkipCurrent();
     [RelayCommand] private void ClearWaiting() => engine.ClearQueued();

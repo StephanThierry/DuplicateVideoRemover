@@ -147,7 +147,8 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
             try
             {
                 Console.WriteLine($"[slot {slot}] SMB download \\\\{smbSrc.Host}\\{smbSrc.Share}\\{smbSrc.RelativePath}");
-                await Task.Run(() => SmbFileTransport.Download(smbSrc, smbConfig, localSrc, ct), ct);
+                await RunWithHeartbeatAsync(job.JobId, 0, "Downloading via SMB...",
+                    () => Task.Run(() => SmbFileTransport.Download(smbSrc, smbConfig, localSrc, ct), ct), ct);
             }
             catch (Exception ex)
             {
@@ -257,7 +258,8 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
             try
             {
                 Console.WriteLine($"[slot {slot}] SMB upload \\\\{smbDst.Host}\\{smbDst.Share}\\{smbDst.RelativePath}");
-                await Task.Run(() => SmbFileTransport.Upload(smbDst, smbConfig, localDst, ct), ct);
+                await RunWithHeartbeatAsync(job.JobId, 0.999, "Uploading via SMB...",
+                    () => Task.Run(() => SmbFileTransport.Upload(smbDst, smbConfig, localDst, ct), ct), ct);
             }
             catch (Exception ex)
             {
@@ -275,6 +277,36 @@ async Task RunSlotAsync(int slot, CancellationToken ct)
         await CompleteAsync(job.JobId, EncodeItemStatus.Done, job.OutputPath, outBytes,
             "", checkMsg, checkOk, hasShots, ct);
         Console.WriteLine($"[slot {slot}] Done {Path.GetFileName(localDst)} ({Fmt.Size(outBytes)})");
+    }
+}
+
+async Task RunWithHeartbeatAsync(string jobId, double fraction, string logLine, Func<Task> action, CancellationToken ct)
+{
+    using var hbCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    var hbTask = Task.Run(async () =>
+    {
+        bool first = true;
+        while (!hbCts.IsCancellationRequested)
+        {
+            try
+            {
+                await http.PostAsJsonAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/heartbeat",
+                    new WorkerHeartbeatRequest(jobId, fraction, 0, 0, 0, first ? logLine : null), hbCts.Token);
+                first = false;
+            }
+            catch { }
+            try { await Task.Delay(TimeSpan.FromSeconds(15), hbCts.Token); }
+            catch (OperationCanceledException) { break; }
+        }
+    });
+    try
+    {
+        await action();
+    }
+    finally
+    {
+        hbCts.Cancel();
+        try { await hbTask; } catch { }
     }
 }
 
