@@ -901,15 +901,58 @@ public partial class EncodeQueueViewModel : ObservableObject
         Task.Delay(ms, token).ContinueWith(t => { if (!t.IsCanceled) Dispatcher.UIThread.Post(() => Toast = null); });
     }
 
-    /// <summary>Opens a video in the program the system uses for it.</summary>
-    internal void Play(string path)
+    /// <summary>Opens a video in the program the system uses for it. Marks finished items deleted if the folder is reachable and the file is gone.</summary>
+    internal void Play(EncodeQueueRow row, bool isNew)
     {
+        string localPath = PathMapper.ToLocal(isNew ? row.NewPath : row.OriginalPath);
         try
         {
-            if (!System.IO.File.Exists(path)) { ShowToast("The file is not there: " + path, 6000); return; }
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+            if (!System.IO.File.Exists(localPath))
+            {
+                bool isFinished = row.IsDone || row.IsIncomplete || row.IsFailed || row.IsSkipped;
+                if (isFinished)
+                    _ = HandleMissingFinishedFileAsync(row, isNew, localPath);
+                else
+                    ShowToast("The file is not there: " + localPath, 6000);
+                return;
+            }
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(localPath) { UseShellExecute = true });
         }
         catch (Exception e) { ShowToast("Could not open the video: " + e.Message, 6000); }
+    }
+
+    private async Task HandleMissingFinishedFileAsync(EncodeQueueRow row, bool isNew, string localPath)
+    {
+        bool missing = await Task.Run(() => EncodeEngine.IsMissing(localPath));
+        if (!missing)
+        {
+            Dispatcher.UIThread.Post(() => ShowToast("The file is not there (folder cannot be reached): " + localPath, 6000));
+            return;
+        }
+
+        if (engine.Find(row.Id) != null)
+        {
+            if (isNew) engine.MarkNewDeleted(row.Id);
+            else engine.MarkOriginalDeleted(row.Id);
+        }
+        else
+        {
+            MarkRemoteItemDeletedLocally(row.Id, originalDeleted: !isNew, newDeleted: isNew);
+            if (coordinator != null)
+            {
+                try
+                {
+                    if (isNew) await coordinator.MarkNewDeletedAsync(row.Id);
+                    else await coordinator.MarkOriginalDeletedAsync(row.Id);
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.UIThread.Post(() => ShowToast($"Marked as deleted locally, but could not update coordinator: {ex.Message}", 8000));
+                    return;
+                }
+            }
+        }
+        Dispatcher.UIThread.Post(() => ShowToast("The file is not there anymore — marked as deleted: " + localPath, 6000));
     }
 
     internal string NewShotPath(string id, int n) => engine.CheckShotPath(id, n);
@@ -1252,8 +1295,8 @@ public partial class EncodeQueueRow : ObservableObject
     [RelayCommand] private void AskDeleteOriginal() => owner.AskDeleteOriginal(this);
     [RelayCommand] private void AskDeleteNew() => owner.AskDeleteNew(this);
     [RelayCommand] private void AskReplace() => owner.AskReplace(this);
-    [RelayCommand] private void PlayOriginal() => owner.Play(OriginalPath);
-    [RelayCommand] private void PlayNew() => owner.Play(NewPath);
+    [RelayCommand] private void PlayOriginal() => owner.Play(this, isNew: false);
+    [RelayCommand] private void PlayNew() => owner.Play(this, isNew: true);
     [RelayCommand] private void Remove() => owner.Remove(this);
     [RelayCommand] private void Retry() => owner.Retry(this);
     [RelayCommand] private void Skip() => owner.SkipRow(this);
