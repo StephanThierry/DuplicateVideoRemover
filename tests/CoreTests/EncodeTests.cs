@@ -1326,4 +1326,61 @@ public class PathMapperLanTests
             try { Directory.Delete(dir, true); } catch { }
         }
     }
+
+    [Fact]
+    public void EstimateRemaining_AdjustsForActiveWorkers_Performance_AndOfflineWorkers()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "dvr-eta-test-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            PathMapper.Save(
+                dir,
+                Array.Empty<PathMapping>(),
+                new[] { new PathSynonym { Main = @"\\nas\video\", Alias = @"L:\" } });
+
+            var now = DateTime.UtcNow;
+            var items = new List<EncodeItemInfo>
+            {
+                new("local1", 1, @"\\nas\video\a.mp4", 1000, 1000, "x265", @"\\nas\video\a_out.mp4",
+                    EncodeItemStatus.Running, "", 0, 0.0, 30, 1.0, now, now, null),
+                new("ext1", 2, @"\\nas\video\b.mp4", 1000, 1000, "x265", @"\\nas\video\b_out.mp4",
+                    EncodeItemStatus.Running, "", 0, 0.0, 90, 3.0, now, now, null,
+                    WorkerId: "llm", WorkerName: "llm-server", IsExternal: true),
+                new("q1", 3, @"\\nas\video\c.mp4", 1000, 1600, "x265", @"\\nas\video\c_out.mp4",
+                    EncodeItemStatus.Queued, "", 0, 0.0, 0, 0.0, now, null, null),
+            };
+
+            var onlineWorkers = new[]
+            {
+                new WorkerStatusInfo("llm", "llm-server", "linux", 1, 1, new[] { "hevc" }, now, IsOnline: true),
+            };
+            var offlineWorkers = new[]
+            {
+                new WorkerStatusInfo("llm", "llm-server", "linux", 1, 1, new[] { "hevc" }, now.AddMinutes(-5), IsOnline: false),
+            };
+
+            // Both active: 3600s media left / (1.0x + 3.0x) = 900s, clamped by local1's 1000s remaining => 1000s
+            var etaBoth = EncodeProgress.EstimateRemaining(items, onlineWorkers, includeLocalSlot: true);
+            Assert.NotNull(etaBoth);
+            Assert.InRange(etaBoth!.Value.TotalSeconds, 999, 1001);
+
+            // External goes offline: 3600s media left / 1.0x local = 3600s
+            var etaOffline = EncodeProgress.EstimateRemaining(items, offlineWorkers, includeLocalSlot: true);
+            Assert.NotNull(etaOffline);
+            Assert.InRange(etaOffline!.Value.TotalSeconds, 3599, 3601);
+
+            // Local-only tail: local-only file of 2000s cannot be helped by external worker (even at 3.0x)
+            items.Add(new("localOnly", 4, @"S:\LocalOnly\d.mp4", 1000, 2000, "x265", @"S:\LocalOnly\d_out.mp4",
+                EncodeItemStatus.Queued, "", 0, 0.0, 0, 0.0, now, null, null));
+            var etaLocalTail = EncodeProgress.EstimateRemaining(items, onlineWorkers, includeLocalSlot: true);
+            Assert.NotNull(etaLocalTail);
+            Assert.InRange(etaLocalTail!.Value.TotalSeconds, 1999, 2001);
+        }
+        finally
+        {
+            PathMapper.Save(dir, Array.Empty<PathMapping>(), Array.Empty<PathSynonym>());
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
 }

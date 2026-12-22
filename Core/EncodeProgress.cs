@@ -125,6 +125,118 @@ namespace deepduplicates
         }
 
         public static StringComparer PathComparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+        /// <summary>
+        /// Estimates remaining wall-clock time using the live throughput (and recent finished throughput as fallback)
+        /// of all active online workers plus the local slot when active. Offline workers are excluded immediately.
+        /// Also respects the local-only tail (files external workers cannot encode) and the longest active running item.
+        /// </summary>
+        public static TimeSpan? EstimateRemaining(
+            IReadOnlyList<EncodeItemInfo> items,
+            IReadOnlyList<WorkerStatusInfo> workers,
+            bool includeLocalSlot,
+            double fallbackLocalSpeed = 0)
+        {
+            double remainingMedia = 0;
+            double remainingLocalOnly = 0;
+            foreach (var i in items)
+            {
+                if (i.Status != EncodeItemStatus.Queued && i.Status != EncodeItemStatus.Running) continue;
+                if (i.DurationSeconds <= 0) continue;
+                double left = i.Status == EncodeItemStatus.Running
+                    ? i.DurationSeconds * (1.0 - Math.Clamp(i.Fraction, 0, 1))
+                    : i.DurationSeconds;
+                remainingMedia += left;
+                if (!PathMapper.IsLanAccessible(i.Path))
+                    remainingLocalOnly += left;
+            }
+            if (remainingMedia <= 0) return null;
+
+            double WorkerRecentSpeed(Func<EncodeItemInfo, bool> match)
+            {
+                double media = 0, wall = 0;
+                foreach (var i in items
+                    .Where(i => i.Status == EncodeItemStatus.Done && i.DurationSeconds > 0
+                        && i.StartedUtc is DateTime s && i.FinishedUtc is DateTime f && f > s && match(i))
+                    .OrderByDescending(i => i.FinishedUtc)
+                    .Take(10))
+                {
+                    media += i.DurationSeconds;
+                    wall += (i.FinishedUtc!.Value - i.StartedUtc!.Value).TotalSeconds;
+                }
+                return wall >= 5 && media > 0 ? media / wall : 0;
+            }
+
+            double maxRunningRemaining = 0;
+
+            // Local slot speed: sum of live speeds for local running items, else recent finished local items, else caller fallback
+            double localSpeed = 0;
+            if (includeLocalSlot)
+            {
+                var localRunning = items.Where(i => i.Status == EncodeItemStatus.Running && !i.IsExternal).ToList();
+                double liveLocal = localRunning.Where(i => i.Speed > 0.01).Sum(i => i.Speed);
+                if (liveLocal > 0.01)
+                {
+                    localSpeed = liveLocal;
+                }
+                else
+                {
+                    double recent = WorkerRecentSpeed(i => !i.IsExternal);
+                    localSpeed = recent > 0.01 ? recent : Math.Max(0, fallbackLocalSpeed);
+                }
+                foreach (var r in localRunning)
+                {
+                    if (r.Remaining is TimeSpan rem && rem.TotalSeconds > maxRunningRemaining)
+                        maxRunningRemaining = rem.TotalSeconds;
+                }
+            }
+
+            // External workers: only online workers count; paused (draining) workers only count while finishing an active job
+            double externalSpeed = 0;
+            var onlineWorkers = workers.Where(w => w.IsOnline).ToList();
+            foreach (var w in onlineWorkers)
+            {
+                var wRunning = items
+                    .Where(i => i.Status == EncodeItemStatus.Running && i.IsExternal
+                        && string.Equals(i.WorkerId, w.WorkerId, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (w.IsPaused && wRunning.Count == 0) continue;
+
+                var withSpeed = wRunning.Where(i => i.Speed > 0.01).ToList();
+                double wSpeed = 0;
+                if (withSpeed.Count > 0)
+                {
+                    double avgSlotSpeed = withSpeed.Average(i => i.Speed);
+                    int activeSlots = w.IsPaused ? wRunning.Count : Math.Max(wRunning.Count, Math.Min(w.Concurrency, w.BusySlots));
+                    wSpeed = avgSlotSpeed * Math.Max(withSpeed.Count, activeSlots);
+                }
+                else if (!w.IsPaused || wRunning.Count > 0)
+                {
+                    wSpeed = WorkerRecentSpeed(i => i.IsExternal
+                        && string.Equals(i.WorkerId, w.WorkerId, StringComparison.OrdinalIgnoreCase));
+                }
+
+                externalSpeed += wSpeed;
+                foreach (var r in wRunning)
+                {
+                    if (r.Remaining is TimeSpan rem && rem.TotalSeconds > maxRunningRemaining)
+                        maxRunningRemaining = rem.TotalSeconds;
+                }
+            }
+
+            double totalSpeed = localSpeed + externalSpeed;
+            if (totalSpeed <= 0.01) return null;
+
+            double etaSeconds = remainingMedia / totalSpeed;
+            if (remainingLocalOnly > 0 && localSpeed > 0.01)
+                etaSeconds = Math.Max(etaSeconds, remainingLocalOnly / localSpeed);
+            if (maxRunningRemaining > 0)
+                etaSeconds = Math.Max(etaSeconds, maxRunningRemaining);
+
+            return double.IsFinite(etaSeconds) && etaSeconds > 0
+                ? TimeSpan.FromSeconds(etaSeconds)
+                : null;
+        }
     }
 
     /// <summary>

@@ -831,19 +831,21 @@ namespace deepduplicates
                 double done = inRun.Sum(i => i.IsFinishedStatus() ? i.DurationSeconds : i.Status == EncodeItemStatus.Running ? i.DurationSeconds * i.Fraction : 0);
                 double fraction = total > 0 ? Math.Clamp(done / total, 0, 1) : 0;
 
-                // Time left: the speed of this run so far, in video seconds per second (the running video counts as far as it got)
-                var cur = items.FirstOrDefault(i => i.Status == EncodeItemStatus.Running);
-                double media = encodedMediaSeconds + (cur != null ? cur.DurationSeconds * cur.Fraction : 0);
+                // Time left: combined live/recent throughput of all active online workers plus local slot
+                var workerInfos = GetWorkersLocked();
                 bool anyRunning = running || items.Any(i => i.Status == EncodeItemStatus.Running);
-                double wallTime = encodeWallSeconds + (cur?.StartedUtc is DateTime st ? (DateTime.UtcNow - st).TotalSeconds : 0);
-                TimeSpan? remaining = anyRunning && media >= 20 && wallTime >= 5 && total > done
-                    ? TimeSpan.FromSeconds((total - done) / (media / wallTime))
+                double fallbackLocalSpeed = encodedMediaSeconds >= 20 && encodeWallSeconds >= 5
+                    ? encodedMediaSeconds / encodeWallSeconds
+                    : 0;
+                bool includeLocalSlot = allowLocalEncode && (running || items.Any(i => i.Status == EncodeItemStatus.Running && string.IsNullOrEmpty(i.WorkerId)));
+                TimeSpan? remaining = anyRunning && total > done
+                    ? EncodeProgress.EstimateRemaining(infos, workerInfos, includeLocalSlot, fallbackLocalSpeed)
                     : null;
 
                 var end = anyRunning ? DateTime.UtcNow : runEndUtc ?? runStartUtc;
                 return new EncodeProgress
                 {
-                    Items = infos, Workers = GetWorkersLocked(), AllowLocalEncode = allowLocalEncode,
+                    Items = infos, Workers = workerInfos, AllowLocalEncode = allowLocalEncode,
                     Running = anyRunning, Halted = halted, Error = error, Log = log.ToList(),
                     Elapsed = runStartUtc == default ? TimeSpan.Zero : end - runStartUtc,
                     Remaining = remaining, Fraction = fraction,

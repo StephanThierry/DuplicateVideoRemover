@@ -236,11 +236,23 @@ public partial class EncodeQueueViewModel : ObservableObject
                 }
             }
         }
+        bool anyRunning = local.Running || remote.Running || combined.Any(i => i.Status == EncodeItemStatus.Running);
+        double totalDuration = combined.Sum(i => (double)Math.Max(0, i.DurationSeconds));
+        double doneDuration = combined.Sum(i => i.IsFinished ? Math.Max(0, i.DurationSeconds)
+            : i.Status == EncodeItemStatus.Running ? Math.Max(0, i.DurationSeconds) * Math.Clamp(i.Fraction, 0, 1) : 0);
+        double fraction = totalDuration > 0 ? Math.Clamp(doneDuration / totalDuration, 0, 1) : 0;
+        bool includeLocalSlot = local.AllowLocalEncode && (local.Running || combined.Any(i => i.Status == EncodeItemStatus.Running && !i.IsExternal));
+        TimeSpan? remaining = anyRunning
+            ? EncodeProgress.EstimateRemaining(combined, remote.Workers, includeLocalSlot)
+            : null;
         return local with
         {
             Items = combined,
             Workers = remote.Workers,
-            Running = local.Running || remote.Running
+            Running = anyRunning,
+            Fraction = fraction,
+            Elapsed = local.Elapsed > remote.Elapsed ? local.Elapsed : remote.Elapsed,
+            Remaining = remaining
         };
     }
 
