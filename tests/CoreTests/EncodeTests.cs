@@ -1274,4 +1274,56 @@ public class PathMapperLanTests
             try { Directory.Delete(dir, true); } catch { }
         }
     }
+
+    [Fact]
+    public void OptimizeQueuedOrder_PutsLocalFirstThenLan_LongestThenLargestFirst()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "dvr-opt-test-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            PathMapper.Save(
+                dir,
+                new[] { new PathMapping { Windows = @"D:\SharedVideos\", Linux = "/videos/" } },
+                new[] { new PathSynonym { Main = @"\\nas\video\", Alias = @"L:\" } });
+
+            var engine = new EncodeEngine(Path.Combine(dir, "encodequeue.json"), () => Task.FromResult("ffmpeg"));
+            engine.Stop(); // keep queued items waiting
+
+            var nasShort = new EncodeCandidate { Id = 1, Path = @"\\nas\video\nas-short.mp4", DurationSeconds = 60, SizeBytes = 5000 };
+            var nasLongSmall = new EncodeCandidate { Id = 2, Path = @"\\nas\video\nas-long-small.mp4", DurationSeconds = 600, SizeBytes = 1000 };
+            var nasLongBig = new EncodeCandidate { Id = 3, Path = @"\\nas\video\nas-long-big.mp4", DurationSeconds = 600, SizeBytes = 9000 };
+            var localShort = new EncodeCandidate { Id = 4, Path = @"S:\LocalOnly\local-short.mp4", DurationSeconds = 120, SizeBytes = 8000 };
+            var localLong = new EncodeCandidate { Id = 5, Path = @"C:\Users\me\local-long.mp4", DurationSeconds = 900, SizeBytes = 2000 };
+
+            engine.Enqueue(new[] { nasShort, nasLongSmall, localShort, nasLongBig, localLong }, EncodeSettings.CreateDefault());
+
+            int moved = engine.OptimizeQueuedOrder();
+            Assert.True(moved > 0);
+
+            var ordered = engine.Current.Items
+                .Where(i => i.Status == EncodeItemStatus.Queued)
+                .Select(i => Path.GetFileName(i.Path))
+                .ToArray();
+
+            Assert.Equal(
+                new[]
+                {
+                    "local-long.mp4",
+                    "local-short.mp4",
+                    "nas-long-big.mp4",
+                    "nas-long-small.mp4",
+                    "nas-short.mp4"
+                },
+                ordered);
+
+            // Running again when already optimal changes nothing
+            Assert.Equal(0, engine.OptimizeQueuedOrder());
+        }
+        finally
+        {
+            PathMapper.Save(dir, Array.Empty<PathMapping>(), Array.Empty<PathSynonym>());
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
 }

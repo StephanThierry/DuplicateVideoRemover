@@ -114,6 +114,24 @@ namespace deepduplicates
             resp.EnsureSuccessStatusCode();
         }
 
+        public async Task ClearDeletedAsync(CancellationToken ct = default)
+        {
+            using var resp = await http.PostAsync("/api/workers/clear-deleted", null, ct);
+            resp.EnsureSuccessStatusCode();
+        }
+
+        public async Task<bool> MarkOriginalDeletedAsync(string jobId, CancellationToken ct = default)
+        {
+            using var resp = await http.PostAsync($"/api/workers/jobs/{Uri.EscapeDataString(jobId)}/mark-original-deleted", null, ct);
+            return resp.IsSuccessStatusCode;
+        }
+
+        public async Task<bool> MarkNewDeletedAsync(string jobId, CancellationToken ct = default)
+        {
+            using var resp = await http.PostAsync($"/api/workers/jobs/{Uri.EscapeDataString(jobId)}/mark-new-deleted", null, ct);
+            return resp.IsSuccessStatusCode;
+        }
+
         public async Task PauseWorkerAsync(string workerId, CancellationToken ct = default)
         {
             using var resp = await http.PostAsync($"/api/workers/{Uri.EscapeDataString(workerId)}/pause", null, ct);

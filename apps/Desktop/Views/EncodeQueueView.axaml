@@ -201,8 +201,12 @@
         <DockPanel>
           <Border DockPanel.Dock="Top" Background="{DynamicResource Table}" Padding="12,6,12,6">
             <DockPanel>
-              <Button DockPanel.Dock="Right" Classes="small" Content="Clear waiting" Command="{Binding ClearWaitingCommand}" IsVisible="{Binding HasWaiting}"
-                      ToolTip.Tip="Takes every waiting video out of the queue"/>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <CheckBox Content="Optimize encoding order" IsChecked="{Binding OptimizeEncodingOrder}" VerticalAlignment="Center"
+                          ToolTip.Tip="Put local-only files first so this PC handles them while external workers take LAN/NAS files, and sort longest/largest videos first within each group"/>
+                <Button Classes="small" Content="Clear waiting" Command="{Binding ClearWaitingCommand}" IsVisible="{Binding HasWaiting}"
+                        ToolTip.Tip="Takes every waiting video out of the queue"/>
+              </StackPanel>
               <Button Classes="link" Command="{Binding ToggleWaitingCommand}" Foreground="{DynamicResource Ink}" VerticalAlignment="Center" ToolTip.Tip="Show or hide this list">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <Panel Width="14" Height="14" VerticalAlignment="Center">

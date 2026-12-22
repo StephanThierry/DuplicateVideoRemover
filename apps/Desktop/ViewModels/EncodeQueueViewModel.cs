@@ -65,6 +65,8 @@ public partial class EncodeQueueViewModel : ObservableObject
     [ObservableProperty] private bool compact;
     [ObservableProperty] private bool waitingExpanded = true;
     [ObservableProperty] private bool finishedExpanded = true;
+    /// <summary>When on (default), waiting videos are ordered local-only first, then LAN/NAS, longest/largest first.</summary>
+    [ObservableProperty] private bool optimizeEncodingOrder = true;
     public bool ShowCurrentFull => HasCurrent && !Compact;
     public bool ShowCurrentCompact => HasCurrent && Compact;
     public bool ShowWaitingFull => HasWaiting && WaitingExpanded && !Compact;
@@ -79,6 +81,10 @@ public partial class EncodeQueueViewModel : ObservableObject
     partial void OnFinishedExpandedChanged(bool value) => ViewChanged();
     partial void OnHasWaitingChanged(bool value) => ViewChanged();
     partial void OnHasFinishedChanged(bool value) => ViewChanged();
+    partial void OnOptimizeEncodingOrderChanged(bool value)
+    {
+        if (value) engine.OptimizeQueuedOrder();
+    }
 
     // Which parts are shown follows these few switches
     private void ViewChanged()
@@ -488,7 +494,10 @@ public partial class EncodeQueueViewModel : ObservableObject
         selectedEndpoints[id] = isSelected;
         UpdateWorkersSummary();
         if (isSelected && (hybridActive || (engine.Current.Running && !engine.Current.Halted)))
+        {
+            if (OptimizeEncodingOrder) engine.OptimizeQueuedOrder();
             _ = DispatchAvailableToExternalAsync(reserveForLocal: false);
+        }
     }
 
     private void OnToggleWorkerPause(WorkerEndpointOption endpoint) => _ = ToggleWorkerPauseAsync(endpoint);
@@ -558,6 +567,7 @@ public partial class EncodeQueueViewModel : ObservableObject
         if (useLocal && !useExternal)
         {
             hybridActive = false;
+            if (OptimizeEncodingOrder) engine.OptimizeQueuedOrder();
             engine.Start();
             return;
         }
@@ -565,6 +575,7 @@ public partial class EncodeQueueViewModel : ObservableObject
         if (!useLocal && useExternal && coordinator != null)
         {
             hybridActive = false;
+            if (OptimizeEncodingOrder) engine.OptimizeQueuedOrder();
             var localQueued = engine.Current.Items
                 .Where(i => i.Status == EncodeItemStatus.Queued && PathMapper.IsLanAccessible(i.Path))
                 .ToList();
@@ -597,6 +608,7 @@ public partial class EncodeQueueViewModel : ObservableObject
 
         // Both local and external selected: run locally and feed free external slots from the same queue
         hybridActive = true;
+        if (OptimizeEncodingOrder) engine.OptimizeQueuedOrder();
         bool wasRunning = engine.Current.Running;
         if (!wasRunning) engine.Start();
         await DispatchAvailableToExternalAsync(reserveForLocal: !wasRunning);
@@ -637,7 +649,16 @@ public partial class EncodeQueueViewModel : ObservableObject
         }
     }
 
-    [RelayCommand] private void ClearDeleted() => engine.ClearDeleted();
+    [RelayCommand]
+    private async Task ClearDeleted()
+    {
+        engine.ClearDeleted();
+        if (coordinator != null && lastRemote?.Items.Any(i => i.IsFinished && (i.OriginalDeleted || i.NewDeleted)) == true)
+        {
+            try { await coordinator.ClearDeletedAsync(); }
+            catch (Exception ex) { ShowToast($"Could not clear deleted remote jobs: {ex.Message}", 8000); }
+        }
+    }
 
     [RelayCommand]
     private async Task ClearFinished()
@@ -708,14 +729,44 @@ public partial class EncodeQueueViewModel : ObservableObject
             }
             else
             {
-                var error = app.DeleteVideoFile(row.VideoId, row.OriginalPath);
-                Report(error == null
-                    ? new("", recoverable
-                        ? $"Moved {row.FileName} to the Recycle Bin ({row.Size})."
-                        : $"Deleted {row.FileName} ({row.Size}) permanently.", recoverable)
-                    : new($"Could not delete {row.FileName}: {error}", ""));
+                _ = DeleteRemoteOriginalAsync(row, recoverable);
             }
         });
+    }
+
+    private async Task DeleteRemoteOriginalAsync(EncodeQueueRow row, bool recoverable)
+    {
+        string localOriginal = PathMapper.ToLocal(row.OriginalPath);
+        string localNew = PathMapper.ToLocal(row.NewPath);
+        var remoteItem = lastRemote?.Items.FirstOrDefault(i => i.Id == row.Id);
+        if (!row.IsFailed && !row.NewDeleted && remoteItem != null)
+        {
+            var created = new System.IO.FileInfo(localNew);
+            if (!created.Exists || created.Length != remoteItem.OutputBytes)
+            {
+                Dispatcher.UIThread.Post(() => Report(new("The new file is not there or has changed since it was checked. The original is kept.", "")));
+                return;
+            }
+        }
+
+        string? error = System.IO.File.Exists(localOriginal)
+            ? app.DeleteVideoFile(row.VideoId, localOriginal)
+            : null;
+        if (error != null)
+        {
+            Dispatcher.UIThread.Post(() => Report(new($"Could not delete {row.FileName}: {error}", "")));
+            return;
+        }
+
+        MarkRemoteItemDeletedLocally(row.Id, originalDeleted: true, newDeleted: false);
+        if (coordinator != null)
+        {
+            try { await coordinator.MarkOriginalDeletedAsync(row.Id); }
+            catch (Exception ex) { Dispatcher.UIThread.Post(() => ShowToast($"Original deleted, but could not update coordinator: {ex.Message}", 8000)); }
+        }
+        Dispatcher.UIThread.Post(() => Report(new("", recoverable
+            ? $"Moved {row.FileName} to the Recycle Bin ({row.Size})."
+            : $"Deleted {row.FileName} ({row.Size}) permanently.", recoverable)));
     }
 
     internal void AskDeleteNew(EncodeQueueRow row)
@@ -729,7 +780,39 @@ public partial class EncodeQueueViewModel : ObservableObject
                                            : $"The original ({row.Size}) is kept, and the video can be planned for re-encoding again.\n")
                     + (recoverable ? "You can restore the new file from the Recycle Bin." : "This location has no Recycle Bin (a network share, for example), so this can't be undone.");
         ConfirmButton = recoverable ? "Move to Recycle Bin" : "Delete permanently";
-        Ask(() => Report(app.DeleteNewFile(row.Id)));
+        Ask(() =>
+        {
+            if (app.Encoder.Find(row.Id) != null)
+                Report(app.DeleteNewFile(row.Id));
+            else
+                _ = DeleteRemoteNewAsync(row);
+        });
+    }
+
+    private async Task DeleteRemoteNewAsync(EncodeQueueRow row)
+    {
+        string localNew = PathMapper.ToLocal(row.NewPath);
+        bool recoverable;
+        try
+        {
+            recoverable = System.IO.File.Exists(localNew) ? RecycleBin.Delete(localNew) : true;
+        }
+        catch (Exception e)
+        {
+            Dispatcher.UIThread.Post(() => Report(new($"Could not delete {row.NewFileName}: {e.Message}", "")));
+            return;
+        }
+
+        MarkRemoteItemDeletedLocally(row.Id, originalDeleted: false, newDeleted: true);
+        if (coordinator != null)
+        {
+            try { await coordinator.MarkNewDeletedAsync(row.Id); }
+            catch (Exception ex) { Dispatcher.UIThread.Post(() => ShowToast($"New file deleted, but could not update coordinator: {ex.Message}", 8000)); }
+        }
+        string kept = row.OriginalDeleted ? " That was the last copy." : " The original is kept.";
+        Dispatcher.UIThread.Post(() => Report(new("", recoverable
+            ? $"Moved {row.NewFileName} to the Recycle Bin ({row.NewSize})." + kept
+            : $"Deleted {row.NewFileName} ({row.NewSize}) permanently: this location has no Recycle Bin." + kept, recoverable)));
     }
 
     internal void AskReplace(EncodeQueueRow row)
@@ -740,7 +823,58 @@ public partial class EncodeQueueViewModel : ObservableObject
                     + (recoverable ? "moved to the Recycle Bin" : "deleted permanently (this location has no Recycle Bin)")
                     + " and the video encoded again. The original is not touched.";
         ConfirmButton = "Replace and encode again";
-        Ask(() => Report(app.ReplaceIncomplete(row.Id)));
+        Ask(() =>
+        {
+            if (app.Encoder.Find(row.Id) != null)
+                Report(app.ReplaceIncomplete(row.Id));
+            else
+                _ = ReplaceRemoteIncompleteAsync(row);
+        });
+    }
+
+    private async Task ReplaceRemoteIncompleteAsync(EncodeQueueRow row)
+    {
+        string localNew = PathMapper.ToLocal(row.NewPath);
+        bool recoverable;
+        try
+        {
+            recoverable = System.IO.File.Exists(localNew) ? RecycleBin.Delete(localNew) : true;
+        }
+        catch (Exception e)
+        {
+            Dispatcher.UIThread.Post(() => Report(new($"Could not remove {row.NewFileName}: {e.Message}", "")));
+            return;
+        }
+
+        if (coordinator != null)
+        {
+            try { await coordinator.RetryJobAsync(row.Id); }
+            catch (Exception ex)
+            {
+                Dispatcher.UIThread.Post(() => Report(new($"Removed incomplete file, but could not re-queue on coordinator: {ex.Message}", "")));
+                return;
+            }
+        }
+        Dispatcher.UIThread.Post(() => Report(new("",
+            $"Removed the incomplete {row.NewFileName} ({row.NewSize}"
+            + (recoverable ? ", in the Recycle Bin" : ", deleted for good") + ") and queued the video again.", recoverable)));
+    }
+
+    private void MarkRemoteItemDeletedLocally(string id, bool originalDeleted, bool newDeleted)
+    {
+        if (lastRemote == null) return;
+        var updated = lastRemote.Items.Select(i =>
+            i.Id == id
+                ? i with { OriginalDeleted = i.OriginalDeleted || originalDeleted, NewDeleted = i.NewDeleted || newDeleted }
+                : i).ToList();
+        lastRemote = lastRemote with { Items = updated };
+        Dispatcher.UIThread.Post(() =>
+        {
+            var snapshot = showingRemote
+                ? lastRemote
+                : MergeLocalAndRemote(engine.Current, lastRemote);
+            Apply(snapshot, remoteWorkers);
+        });
     }
 
     /// <summary>"Confirm before deleting" (on by default). When off, deleting and replacing happen at once, also where nothing can be restored.</summary>

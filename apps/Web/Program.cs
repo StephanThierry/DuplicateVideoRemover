@@ -196,6 +196,11 @@ workersApi.MapPost("/stop", () =>
 });
 workersApi.MapPost("/clear-waiting", () => { controller.Encoder.ClearQueued(); return Results.Ok(); });
 workersApi.MapPost("/clear-finished", () => { controller.Encoder.ClearFinished(); return Results.Ok(); });
+workersApi.MapPost("/clear-deleted", () => { controller.Encoder.ClearDeleted(); return Results.Ok(); });
+workersApi.MapPost("/jobs/{jobId}/mark-original-deleted", (string jobId) =>
+    controller.Encoder.MarkOriginalDeleted(jobId) ? Results.Ok() : Results.NotFound());
+workersApi.MapPost("/jobs/{jobId}/mark-new-deleted", (string jobId) =>
+    controller.Encoder.MarkNewDeleted(jobId) ? Results.Ok() : Results.NotFound());
 workersApi.MapPost("/jobs/{jobId}/skip", (string jobId) =>
     controller.Encoder.SkipJob(jobId) ? Results.Ok() : Results.NotFound());
 workersApi.MapPost("/jobs/{jobId}/requeue", (string jobId) =>

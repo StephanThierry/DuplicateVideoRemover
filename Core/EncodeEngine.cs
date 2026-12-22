@@ -267,6 +267,48 @@ namespace deepduplicates
         }
 
         /// <summary>
+        /// Sorts waiting items so local-only files (not LAN-accessible) come before LAN-accessible files,
+        /// and within each group longest duration (then largest file size) comes first.
+        /// Running and finished items stay in place. Returns how many waiting positions changed.
+        /// </summary>
+        public int OptimizeQueuedOrder()
+        {
+            int moved = 0;
+            lock (sync)
+            {
+                var indices = new List<int>();
+                var queued = new List<EncodeItem>();
+                for (int i = 0; i < items.Count; i++)
+                {
+                    if (items[i].Status == EncodeItemStatus.Queued)
+                    {
+                        indices.Add(i);
+                        queued.Add(items[i]);
+                    }
+                }
+                if (queued.Count <= 1) return 0;
+
+                var sorted = queued
+                    .OrderBy(i => PathMapper.IsLanAccessible(i.Path) ? 1 : 0)
+                    .ThenByDescending(i => i.DurationSeconds)
+                    .ThenByDescending(i => i.SizeBytes)
+                    .ToList();
+
+                for (int k = 0; k < indices.Count; k++)
+                {
+                    if (!ReferenceEquals(items[indices[k]], sorted[k]))
+                    {
+                        items[indices[k]] = sorted[k];
+                        moved++;
+                    }
+                }
+                if (moved > 0) Save();
+            }
+            if (moved > 0) Publish();
+            return moved;
+        }
+
+        /// <summary>
         /// Puts a failed or skipped video at the end of the queue again. Also one with an incomplete new file - but then
         /// the incomplete file must be gone first (see AppController.ReplaceIncomplete), or it would be skipped again.
         /// </summary>
