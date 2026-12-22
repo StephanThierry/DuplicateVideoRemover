@@ -21,8 +21,9 @@ services:
       - DVR_SMB_PREFIX=${DVR_SMB_PREFIX:-/videos,/volume1/video}
     volumes:
       - dvr-worker-data:/data
-      # Dynamic autofs CIFS mounts for any \\nas.protek.dk\* share (:rslave propagates new mounts into the container):
-      - /mnt/nas:/videos:rslave
+      # Bind-mount the plain parent directory /mnt (:rslave) instead of the autofs root /mnt/nas
+      # so host autofs restarts propagate the new mount inode cleanly into the running container:
+      - /mnt:/mnt:rslave
     deploy:
       resources:
         reservations:

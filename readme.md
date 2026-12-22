@@ -233,12 +233,12 @@ sudo chmod +x /etc/auto.nas
 sudo systemctl restart autofs
 ```
 
-In `deploy/llm-server/docker-compose.yml`, bind-mount `/mnt/nas:/videos:rslave` so dynamically mounted shares propagate into the running container, and add one prefix rule to `/data/pathmapping.json` inside the worker volume:
+In `deploy/llm-server/docker-compose.yml`, bind-mount the plain parent directory `/mnt:/mnt:rslave` (not the `autofs` root `/mnt/nas` directly, so host `autofs` restarts propagate cleanly into the running container), and add one prefix rule to `/data/pathmapping.json` inside the worker volume:
 
 ```json
 {
   "mappings": [
-    { "windows": "\\\\nas.protek.dk\\", "linux": "/videos/" }
+    { "windows": "\\\\nas.protek.dk\\", "linux": "/mnt/nas/" }
   ],
   "synonyms": []
 }
@@ -247,7 +247,7 @@ In `deploy/llm-server/docker-compose.yml`, bind-mount `/mnt/nas:/videos:rslave` 
 Verify inside the container:
 
 ```bash
-docker exec duplicate-video-remover-worker ls /videos/toshiba
+docker exec duplicate-video-remover-worker ls /mnt/nas/toshiba
 ```
 
 **2. Standalone on a workstation (Windows / Linux / macOS, e.g. `msi`)**  
